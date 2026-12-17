@@ -1,0 +1,43 @@
+# mailcow MCP server as an add-on to an unmodified mailcow-dockerized.
+#
+# Copy (or merge) into the mailcow directory as docker-compose.override.yml,
+# copy site.mcp.custom to data/conf/nginx/, add the variables from
+# mailcow.conf.example to mailcow.conf, then:
+#   docker compose up -d mcp-mailcow && docker compose restart nginx-mailcow
+services:
+  mcp-mailcow:
+    # Build from a checkout of mailcow-mcp, or use a published image.
+    image: ${MCP_IMAGE:-mailcow-mcp:0.1.0}
+    restart: always
+    depends_on:
+      - dovecot-mailcow
+      - postfix-mailcow
+      - redis-mailcow
+    dns:
+      - ${IPV4_NETWORK:-172.22.1}.254
+    environment:
+      - TZ=${TZ}
+      - SKIP_MCP=${SKIP_MCP:-n}
+      - MAILCOW_HOSTNAME=${MAILCOW_HOSTNAME}
+      - HTTPS_PORT=${HTTPS_PORT:-443}
+      - MCP_SECRET=${MCP_SECRET}
+      - MCP_STORE=redis
+      - REDISPASS=${REDISPASS}
+      # nginx-mailcow has no fixed address; trust X-Real-IP from the mailcow network
+      - MCP_TRUSTED_PROXIES=${IPV4_NETWORK:-172.22.1}.0/24
+      - MCP_IMAP_HOST=dovecot
+      - MCP_SMTP_HOST=postfix
+      - MCP_READ_ONLY=${MCP_READ_ONLY:-n}
+      - MCP_ALLOW_SEND=${MCP_ALLOW_SEND:-y}
+      - MCP_REDIRECT_URI_ALLOWLIST=${MCP_REDIRECT_URI_ALLOWLIST:-}
+      - MCP_ADMIN_USERS=${MCP_ADMIN_USERS:-}
+      # optional: mailcow API for quarantine, temporary aliases and admin tools
+      - MAILCOW_API_URL=${MCP_API_URL:-}
+      - MAILCOW_API_KEY=${MCP_API_KEY:-}
+      - MAILCOW_API_KEY_READ_ONLY=${MCP_API_KEY_READ_ONLY:-}
+    networks:
+      mailcow-network:
+        # fixed, so it can be listed in API_ALLOW_FROM and Dovecot's login_trusted_networks
+        ipv4_address: ${IPV4_NETWORK:-172.22.1}.247
+        aliases:
+          - mcp

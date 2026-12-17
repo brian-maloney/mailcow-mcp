@@ -1,0 +1,204 @@
+# mailcow-mcp
+
+A [Model Context Protocol](https://modelcontextprotocol.io) server that runs inside the
+[mailcow](https://mailcow.email) stack and gives AI assistants (Claude, IDE agents, the MCP
+Inspector, ...) access to a mailcow mailbox: search and read mail, organise it, save drafts, and,
+if allowed, send.
+
+* **mailcow authentication.** Users sign in with a mailcow **app password**. The server checks it
+  with an IMAP login to Dovecot, so mailcow decides exactly as for any mail client: inactive
+  mailboxes, protocol access, app-password restrictions, identity providers. Deleting the app
+  password disconnects the assistant.
+* **No privileged access.** Mail is read over IMAP and sent over SMTP submission *as the user*.
+  No master user, no maildir access; Postfix sender checks and rate limits apply.
+* **Standard MCP OAuth.** OAuth 2.1 with PKCE, dynamic client registration and discovery, so
+  clients like Claude connect with just the URL `https://mail.example.com/mcp`.
+* **User-chosen permissions.** The consent page lets the user allow reading only, or also
+  changes (move, flag, delete, drafts), or also sending.
+* **mailcow extras** (optional, with an API key): quarantine, temporary aliases, account details,
+  and read-only admin tools (status, domains, mailboxes, queue, logs, netfilter bans).
+
+See [DESIGN.md](DESIGN.md) for the architecture and security model.
+
+## Tools
+
+| Tool | Permission | What it does |
+|---|---|---|
+| `list_folders` | read | Folders with special use and unread counts |
+| `search_messages` | read | Search one folder or all (`"*"`): text, sender, recipient, subject, dates, unread, flagged, tag |
+| `get_message` | read | Headers, text body (HTML converted), attachment list; optional raw HTML and all headers |
+| `get_attachment` | read | An attachment as text, image or binary resource |
+| `get_thread` | read | The conversation a message belongs to, including your replies in Sent |
+| `move_messages` | modify | Move to another folder |
+| `set_flags` | modify | Read/unread, flagged, answered, keywords (tags) |
+| `delete_messages` | modify | Move to Trash, or delete for good |
+| `create_folder` | modify | Create (and subscribe to) a folder |
+| `save_draft` | modify | Save a draft, optionally as a reply, optionally replacing an older draft |
+| `send_message` | send | Send, reply or reply-all; copy saved to Sent, original marked answered |
+| `forward_message` | send | Forward inline with attachments |
+| `get_account` | read + API | Quota, protocol access, last logins, aliases |
+| `list_quarantine` / `release_quarantine` | read / modify + API | Your quarantined mail |
+| `list_spam_aliases` / `create_spam_alias` / `delete_spam_alias` | read / modify + API | Temporary aliases |
+| `admin_*` | admins + read-only API key | `admin_status`, `admin_list_domains`, `admin_list_mailboxes`, `admin_list_aliases`, `admin_mail_queue`, `admin_logs`, `admin_quarantine`, `admin_netfilter_bans` |
+
+Tools a user cannot use are not listed for them. Tools carry MCP annotations (read-only,
+destructive, open-world), so clients can ask before deleting or sending.
+
+## Install as an add-on to mailcow
+
+This works with an unmodified mailcow-dockerized, through its supported extension points.
+
+1. Build the image (or use a published one and set `MCP_IMAGE`):
+
+   ```bash
+   docker build -t mailcow-mcp:0.1.0 /path/to/mailcow-mcp
+   ```
+
+2. In your mailcow directory:
+
+   ```bash
+   cp /path/to/mailcow-mcp/deploy/site.mcp.custom data/conf/nginx/site.mcp.custom
+   cp /path/to/mailcow-mcp/deploy/docker-compose.override.yml docker-compose.override.yml
+   ```
+
+   If you already have a `docker-compose.override.yml`, merge the `mcp-mailcow` service into it.
+
+3. Append the settings from [deploy/mailcow.conf.example](deploy/mailcow.conf.example) to
+   `mailcow.conf` and set `MCP_SECRET`:
+
+   ```bash
+   echo "MCP_SECRET=$(LC_ALL=C </dev/urandom tr -dc A-Za-z0-9 | head -c 48)" >> mailcow.conf
+   ```
+
+4. Optional but recommended: append [deploy/dovecot-extra.conf](deploy/dovecot-extra.conf) to
+   `data/conf/dovecot/extra.conf`, so failed MCP logins are logged and banned under the client's
+   address.
+
+5. Start it and reload nginx:
+
+   ```bash
+   docker compose up -d mcp-mailcow
+   docker compose restart nginx-mailcow dovecot-mailcow
+   ```
+
+6. Check: `https://mail.example.com/.well-known/oauth-authorization-server/mcp` returns JSON.
+
+The container uses the fixed address `IPV4_NETWORK.247` (`172.22.1.247` by default), so it can be
+named in `API_ALLOW_FROM` and Dovecot's `login_trusted_networks`.
+
+### Optional: mailcow API features
+
+Create an API key under **System > Configuration > Access > API**, allowing access from
+`172.22.1.247`, and set it in `mailcow.conf`:
+
+* `MCP_API_KEY_READ_ONLY`: enables `get_account`, `list_quarantine`, `list_spam_aliases`, and the
+  admin tools for the mailboxes in `MCP_ADMIN_USERS`.
+* `MCP_API_KEY` (read-write): also enables `release_quarantine` and creating/deleting temporary
+  aliases. Admin tools stay read-only either way.
+
+The API key is admin-level. The server only ever uses it for the signed-in mailbox, and checks
+ownership before changing anything, but treat the container accordingly.
+
+### Upstream integration
+
+[upstream/](upstream/) contains everything for proposing this as part of mailcow itself:
+a patch adding the service to mailcow-dockerized (off by default, `SKIP_MCP=y`), nginx and Dovecot
+integration, `mailcow.conf` options and the CI build entry, plus `apply.sh` to apply it to a
+`staging` checkout and a draft pull request text.
+
+## Connecting a client
+
+Users first create an app password in the mailcow UI (sign in as the mailbox user, **App passwords**
+tab) with IMAP access, and SMTP access if the assistant should send mail.
+
+* **Claude** (claude.ai, Desktop, mobile): Settings > Connectors > Add custom connector, URL
+  `https://mail.example.com/mcp`. A mailcow sign-in page opens; enter the address and app password
+  and choose what to allow.
+* **Claude Code**: `claude mcp add --transport http mailcow https://mail.example.com/mcp`
+* **Other clients**: any MCP client with Streamable HTTP and OAuth support, using the same URL.
+
+### Local (stdio) mode
+
+Without a server-side install, the same tools can run locally and talk to mailcow's public IMAP
+and SMTP ports. Example for Claude Desktop's `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "mailcow": {
+      "command": "uvx",
+      "args": ["--from", "/path/to/mailcow-mcp", "mailcow-mcp", "stdio"],
+      "env": {
+        "MCP_IMAP_HOST": "mail.example.com",
+        "MAILCOW_USERNAME": "you@example.com",
+        "MAILCOW_PASSWORD_FILE": "/path/to/app-password.txt"
+      }
+    }
+  }
+}
+```
+
+stdio mode uses IMAPS (993) and SMTPS (465) with certificate verification by default.
+
+## Configuration
+
+All settings are environment variables. In the add-on and upstream setups they come from
+`mailcow.conf` through the compose file.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MCP_PUBLIC_URL` | `https://${MAILCOW_HOSTNAME}/mcp` | External URL of the MCP endpoint; also the OAuth issuer |
+| `MCP_SECRET` / `_FILE` | (required) | 32+ characters; keys token lookup and encryption |
+| `MCP_STATE_DIR` | | Alternative to `MCP_SECRET`: generate and keep a secret here |
+| `MCP_STORE` | `memory` | `redis` in the stack (`MCP_REDIS_HOST`, `MCP_REDIS_PORT`, `REDISPASS`) |
+| `MCP_IMAP_HOST` / `_PORT` / `_SECURITY` | `dovecot` / `143` / `starttls` | stdio: your host / `993` / `tls` |
+| `MCP_SMTP_HOST` / `_PORT` / `_SECURITY` | `postfix` / `587` / `starttls` | stdio: IMAP host / `465` / `tls` |
+| `MCP_TLS_VERIFY` | `n` in the stack, `y` in stdio | Verify IMAP/SMTP certificates (inside the stack the internal names do not match the certificate, as for SOGo) |
+| `MCP_TLS_SERVER_NAME` | | Name to verify certificates against |
+| `MCP_READ_ONLY` | `n` | Offer only reading tools |
+| `MCP_ALLOW_SEND` | `y` | Offer sending and forwarding |
+| `MCP_REDIRECT_URI_ALLOWLIST` | | Comma-separated globs; only clients with matching redirect URIs may register |
+| `MCP_ADMIN_USERS` | | Mailboxes that get the admin tools |
+| `MAILCOW_API_URL` | `https://nginx-mailcow:${HTTPS_PORT}` when a key is set | mailcow API base URL |
+| `MAILCOW_API_KEY` / `MAILCOW_API_KEY_READ_ONLY` (`_FILE`) | | API keys (from `MCP_API_KEY` / `MCP_API_KEY_READ_ONLY`) |
+| `MCP_TRUSTED_PROXIES` | `127.0.0.1/32,::1/128` | Peers whose `X-Real-IP` is believed |
+| `MCP_ACCESS_TOKEN_TTL` / `MCP_REFRESH_TOKEN_TTL` | `3600` / `2592000` | Token lifetimes in seconds (`0` disables refresh tokens) |
+| `MCP_LOGIN_RATE_LIMIT` | `10` | Sign-in attempts per IP and per mailbox per 15 minutes |
+| `MCP_MAX_MESSAGE_BYTES` / `MCP_MAX_ATTACHMENT_BYTES` | 50 MiB / 10 MiB | Size limits for reading |
+| `MAILCOW_USERNAME` / `MAILCOW_PASSWORD` (`_FILE`) | | stdio mode credentials |
+| `SKIP_MCP` | `n` | `y` keeps the container idle |
+
+## Development
+
+```bash
+uv venv && uv pip install -e ".[dev]"
+.venv/bin/pytest                      # unit tests, OAuth flow, mocked mailcow API
+.venv/bin/ruff check src tests && .venv/bin/ruff format --check src tests
+```
+
+Integration tests use mailcow's own Dovecot build and Redis:
+
+```bash
+docker compose -f tests/integration/docker-compose.yml -p mailcow-mcp-it up -d
+MAILCOW_MCP_IT=1 .venv/bin/pytest tests/integration
+```
+
+End to end through nginx with the MCP SDK's OAuth client:
+
+```bash
+docker build -t mailcow-mcp:0.1.0 .
+docker compose -f tests/integration/docker-compose.stack.yml -p mailcow-mcp-stack up -d
+MAILCOW_MCP_STACK=http://localhost:18080 .venv/bin/pytest tests/integration/test_stack.py
+```
+
+## Known limitations
+
+* Sieve filters (ManageSieve), contacts and calendars (SOGo/DAV) are not covered yet.
+* mcp 2.3's revocation endpoint requires a `client_secret` form field even for public clients, so
+  revocation requests from clients that omit it are rejected; their tokens still expire normally.
+* A single container keeps per-user IMAP connections in memory; it is not meant to be scaled to
+  several replicas.
+
+## License
+
+GPL-3.0, like mailcow.

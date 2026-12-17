@@ -1,0 +1,36 @@
+# Integration test environment: mailcow's own Dovecot build with a test config.
+#   docker compose -f tests/integration/docker-compose.yml up -d
+#   MAILCOW_MCP_IT=1 pytest tests/integration
+services:
+  dovecot:
+    image: ghcr.io/mailcow/dovecot:2.3.21.1-6
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=mail.example.com \
+          -keyout /tmp/test-key.pem -out /tmp/test-cert.pem 2>/dev/null
+        mkdir -p /var/vmail && chown 5000:5000 /var/vmail
+        exec /usr/sbin/dovecot -F -c /etc/dovecot-test/dovecot.conf
+    volumes:
+      - ./dovecot:/etc/dovecot-test:ro
+    tmpfs:
+      - /var/vmail
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 143"]
+      interval: 2s
+      retries: 30
+    ports:
+      - "127.0.0.1:${MCP_IT_IMAP_PORT:-11143}:143"
+      - "127.0.0.1:${MCP_IT_IMAPS_PORT:-11993}:993"
+
+  redis:
+    # same major version as redis-mailcow
+    image: redis:7.4-alpine
+    command: ["redis-server", "--requirepass", "it-redis-password", "--save", ""]
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "it-redis-password", "--no-auth-warning", "ping"]
+      interval: 2s
+      retries: 30
+    ports:
+      - "127.0.0.1:${MCP_IT_REDIS_PORT:-16379}:6379"
