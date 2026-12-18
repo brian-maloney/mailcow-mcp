@@ -30,7 +30,8 @@ jobs:
         python: ["3.12", "3.14"]
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      # setup-uv publishes no moving major tag (v10), only full versions
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Install
         run: uv venv -p ${{ matrix.python }} && uv pip install -e ".[dev]"
       - name: Lint

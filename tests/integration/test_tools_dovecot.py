@@ -9,7 +9,7 @@ import pytest
 from mcp import Client
 
 from mailcow_mcp.config import load_settings
-from mailcow_mcp.server import build
+from mailcow_mcp.server import build, close_runtime
 
 from .conftest import ALICE, append, imap, requires_dovecot
 
@@ -67,9 +67,26 @@ async def call_error(client: Client, tool: str, /, **args: Any) -> str:
 
 
 @pytest.fixture
-def server(mail_env):
-    srv, _ = build(load_settings("stdio"))
-    return srv
+async def make_server(mail_env):
+    """Builds servers from the current environment and closes their IMAP connections afterwards.
+
+    Each server keeps a logged-in connection in its pool; left open, they pile up until Dovecot's
+    mail_max_userip_connections (10) refuses further logins."""
+    runtimes = []
+
+    def make():
+        srv, rt = build(load_settings("stdio"))
+        runtimes.append(rt)
+        return srv
+
+    yield make
+    for rt in runtimes:
+        await close_runtime(rt)
+
+
+@pytest.fixture
+def server(make_server):
+    return make_server()
 
 
 async def test_list_folders(server):
@@ -203,13 +220,13 @@ async def test_trash_is_mailcows_standard_folder_when_there_are_several(server):
         assert r["trash_folder"] == "Trash"
 
 
-async def test_permanent_delete(mail_env, monkeypatch):
+async def test_permanent_delete(make_server, monkeypatch):
     monkeypatch.setenv("MCP_PERMISSIONS", "read,modify,delete")
     keep = append(simple("keep"))
     gone = append(simple("gone"))
     # flagged \Deleted by another mail client but not expunged: must survive our expunge
     other = append(simple("flagged elsewhere"), flags=["\\Deleted"])
-    srv, _ = build(load_settings("stdio"))
+    srv = make_server()
     async with Client(srv) as client:
         tools = {t.name: t for t in (await client.list_tools()).tools}
         assert tools["delete_messages_permanently"].annotations.destructive_hint is True
@@ -333,10 +350,10 @@ async def test_drafts(server):
         assert body["body"] == "v2"
 
 
-async def test_read_only_permissions_hide_write_tools(mail_env, monkeypatch):
+async def test_read_only_permissions_hide_write_tools(make_server, monkeypatch):
     monkeypatch.setenv("MCP_PERMISSIONS", "read")
     uid = append(simple("stays"))
-    srv, _ = build(load_settings("stdio"))
+    srv = make_server()
     async with Client(srv) as client:
         names = {t.name for t in (await client.list_tools()).tools}
         assert names == {"list_folders", "search_messages", "get_message", "get_thread", "get_attachment"}
@@ -345,9 +362,9 @@ async def test_read_only_permissions_hide_write_tools(mail_env, monkeypatch):
         assert (await call(client, "search_messages"))["total"] == 1
 
 
-async def test_wrong_password(mail_env, monkeypatch):
+async def test_wrong_password(make_server, monkeypatch):
     monkeypatch.setenv("MAILCOW_PASSWORD", "wrong")
-    srv, _ = build(load_settings("stdio"))
+    srv = make_server()
     async with Client(srv) as client:
         assert "no longer accepts this login" in await call_error(client, "list_folders")
 
