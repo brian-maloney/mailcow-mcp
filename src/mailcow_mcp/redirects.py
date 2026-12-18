@@ -9,6 +9,7 @@ outright rather than interpreted.
 from __future__ import annotations
 
 import fnmatch
+import ipaddress
 import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -22,12 +23,26 @@ _UNSAFE = re.compile(r"[\x00-\x20\x7f\\]")
 _PATTERN_NETLOC = re.compile(r"(?P<host>\[[0-9a-f:.]+\]|[^:\[\]]+)(?::(?P<port>[0-9]+|\*))?")
 
 
+def is_loopback_host(host: str) -> bool:
+    """localhost, 127.0.0.0/8 or [::1]: the user's own machine (RFC 8252 7.3)."""
+    if host in ("localhost", "localhost."):
+        return True
+    try:
+        return ipaddress.ip_address(host.removeprefix("[").removesuffix("]")).is_loopback
+    except ValueError:
+        return False
+
+
 @dataclass(frozen=True)
 class RedirectURI:
     scheme: str
     host: str  # lowercase; "" for app schemes without one (com.example.app:/callback)
     port: int | None  # effective port: explicit, or the scheme's default
     path: str  # path plus "?query" if there is one
+
+    @property
+    def is_loopback(self) -> bool:
+        return is_loopback_host(self.host)
 
     @property
     def display(self) -> str:
@@ -101,6 +116,8 @@ class RedirectPattern:
         host = m.group("host") if m else ""
         if not m or not _HOST.fullmatch(host.removeprefix("*.")):
             raise ValueError(f"invalid host in redirect URI pattern {pattern!r} (user info is not allowed)")
+        if scheme == "http" and not is_loopback_host(host):
+            raise ValueError(f"redirect URI pattern {pattern!r}: plain http is only allowed for localhost")
         return cls(pattern, scheme, host, m.group("port") or "", _path(parts.path, parts.query))
 
     def matches(self, uri: RedirectURI) -> bool:

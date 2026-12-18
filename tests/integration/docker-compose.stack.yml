@@ -14,6 +14,14 @@ services:
   mcp-mailcow:
     image: mailcow-mcp:test
     build: ../..
+    # as in deploy/docker-compose.override.yml
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       - MCP_PUBLIC_URL=http://localhost:18080/mcp
       - MCP_SECRET=stack-test-secret-0123456789abcdefghij

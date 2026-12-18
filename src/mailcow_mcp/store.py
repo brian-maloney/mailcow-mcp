@@ -8,12 +8,22 @@ from typing import Any, Protocol
 
 PREFIX = "MCP_"
 
+_DECR_IF_EXISTS = "if redis.call('EXISTS', KEYS[1]) == 1 then return redis.call('DECR', KEYS[1]) end return 0"
+
 
 class Store(Protocol):
     async def get(self, key: str) -> dict[str, Any] | None: ...
     async def put(self, key: str, value: dict[str, Any], ttl: int | None) -> None: ...
+    async def take(self, key: str) -> dict[str, Any] | None:
+        """Get and delete in one step: of two concurrent callers, only one gets the value."""
+        ...
+
     async def delete(self, *keys: str) -> None: ...
     async def incr(self, key: str, ttl: int) -> int: ...
+    async def decr(self, key: str) -> None:
+        """Undo one ``incr``; a key that has expired meanwhile stays gone."""
+        ...
+
     async def add_member(self, key: str, member: str, ttl: int | None) -> None: ...
     async def members(self, key: str) -> set[str]: ...
     async def close(self) -> None: ...
@@ -46,6 +56,11 @@ class MemoryStore:
     async def put(self, key: str, value: dict[str, Any], ttl: int | None) -> None:
         self._data[key] = (self._expiry(ttl), json.dumps(value))
 
+    async def take(self, key: str) -> dict[str, Any] | None:
+        value = self._live(key)
+        self._data.pop(key, None)
+        return json.loads(value) if isinstance(value, str) else None
+
     async def delete(self, *keys: str) -> None:
         for key in keys:
             self._data.pop(key, None)
@@ -58,6 +73,11 @@ class MemoryStore:
             return current + 1
         self._data[key] = (self._expiry(ttl), 1)
         return 1
+
+    async def decr(self, key: str) -> None:
+        current = self._live(key)
+        if isinstance(current, int):
+            self._data[key] = (self._data[key][0], current - 1)
 
     async def add_member(self, key: str, member: str, ttl: int | None) -> None:
         current = self._live(key)
@@ -90,6 +110,13 @@ class RedisStore:
     async def put(self, key: str, value: dict[str, Any], ttl: int | None) -> None:
         await self._redis.set(PREFIX + key, json.dumps(value), ex=ttl or None)
 
+    async def take(self, key: str) -> dict[str, Any] | None:
+        async with self._redis.pipeline(transaction=True) as pipe:
+            pipe.get(PREFIX + key)
+            pipe.delete(PREFIX + key)
+            raw, _ = await pipe.execute()
+        return json.loads(raw) if raw else None
+
     async def delete(self, *keys: str) -> None:
         if keys:
             await self._redis.delete(*(PREFIX + k for k in keys))
@@ -100,6 +127,10 @@ class RedisStore:
             pipe.expire(PREFIX + key, ttl, nx=True)
             count, _ = await pipe.execute()
         return int(count)
+
+    async def decr(self, key: str) -> None:
+        # DECR on a missing key would create one without an expiry
+        await self._redis.eval(_DECR_IF_EXISTS, 1, PREFIX + key)
 
     async def add_member(self, key: str, member: str, ttl: int | None) -> None:
         async with self._redis.pipeline(transaction=True) as pipe:

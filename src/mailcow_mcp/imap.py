@@ -28,6 +28,10 @@ T = TypeVar("T")
 
 TIMEOUT = 60
 IDLE_CLOSE = 300
+# Dovecot never re-checks the password of a logged-in session, so a pooled session is replaced
+# by a fresh login after this many seconds. This bounds how long a deleted app password keeps
+# working for a client that stays busy.
+MAX_SESSION_AGE = 120
 CLIENT_NAME = "mailcow-mcp"
 
 
@@ -178,7 +182,7 @@ _FLAG_NAMES = {
     "draft": r"\Draft",
     "deleted": r"\Deleted",
 }
-_KEYWORD = re.compile(r"^\$?[A-Za-z0-9_.\-]{1,64}$")
+_KEYWORD = re.compile(r"\$?[A-Za-z0-9_.\-]{1,64}")
 
 
 def flag_arg(name: str) -> str:
@@ -186,7 +190,7 @@ def flag_arg(name: str) -> str:
     lowered = name.lower().lstrip("\\")
     if lowered in _FLAG_NAMES:
         return _FLAG_NAMES[lowered]
-    if not _KEYWORD.match(name):
+    if not _KEYWORD.fullmatch(name):
         raise MailError(f"invalid flag or keyword: {name!r}")
     return name
 
@@ -340,6 +344,7 @@ class ImapConnection:
         self.capabilities: set[str] = set()
         self.selected: tuple[str, bool] | None = None
         self.last_used = time.monotonic()
+        self.logged_in_at = 0.0
         self._special: dict[str, str] | None = None
 
     # connection lifecycle
@@ -390,7 +395,7 @@ class ImapConnection:
                 self.capabilities = {c.upper() for c in data[0].decode().split()}
         except imaplib.IMAP4.error:
             pass
-        self.last_used = time.monotonic()
+        self.last_used = self.logged_in_at = time.monotonic()
 
     def _send_id(self, client_ip: str | None) -> None:
         """RFC 2971 ID. Dovecot uses x-originating-ip from login_trusted_networks only."""
@@ -441,6 +446,12 @@ class ImapConnection:
         return data
 
     def _cmd(self, what: str, fn: Callable[..., tuple[str, list]], *args: object) -> list:
+        # A line break would end the command and start another one. Some Python versions'
+        # imaplib refuses them and others do not, so check here for all of them.
+        for arg in args:
+            if isinstance(arg, (str, bytes)) and not isinstance(arg, Literal):
+                if _UNSAFE.search(arg.encode() if isinstance(arg, str) else arg):
+                    raise MailError("NUL, CR and LF are not allowed in IMAP commands")
         if any(isinstance(a, Literal) for a in args):
             feeder = _LiteralFeeder(args)
             args = tuple(feeder.head)
@@ -599,7 +610,12 @@ class ImapConnection:
 
     def append(self, folder: str, message: bytes, flags: list[str]) -> int | None:
         conn = self._c()
-        data = self._cmd("APPEND", conn.append, folder_arg(folder), "(" + " ".join(flags) + ")", None, message)
+
+        def append(mailbox: str, flag_list: str) -> tuple[str, list]:
+            # the message goes out as a literal, so it may (and does) contain CRLF
+            return conn.append(mailbox, flag_list, None, message)
+
+        data = self._cmd("APPEND", append, folder_arg(folder), "(" + " ".join(flags) + ")")
         # UIDPLUS: [APPENDUID <validity> <uid>]
         text = b" ".join(d for d in data if isinstance(d, bytes))
         match = re.search(rb"APPENDUID \d+ (\d+)", text)
@@ -618,7 +634,8 @@ class _Slot:
 
 
 class ImapPool:
-    """One connection per user and password, closed after ``IDLE_CLOSE`` seconds of disuse."""
+    """One connection per user and password, closed after ``IDLE_CLOSE`` seconds of disuse and
+    logged in again after ``MAX_SESSION_AGE`` seconds, so that a revoked password stops working."""
 
     def __init__(self, endpoint: Endpoint, tls_verify: bool, server_name: str = "") -> None:
         self.endpoint = endpoint
@@ -650,9 +667,13 @@ class ImapPool:
 
             def work() -> T:
                 conn = slot.conn
-                if conn is not None and time.monotonic() - conn.last_used > 30 and not conn.alive():
+                now = time.monotonic()
+                if conn is not None and (
+                    now - conn.logged_in_at > MAX_SESSION_AGE or (now - conn.last_used > 30 and not conn.alive())
+                ):
                     conn.close()
                     conn = None
+                    slot.conn = None
                 if conn is None or conn.conn is None:
                     conn = self.new_connection()
                     conn.login(creds, client_ip)

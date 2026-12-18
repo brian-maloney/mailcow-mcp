@@ -8,10 +8,12 @@ from typing import Any
 import pytest
 from mcp import Client
 
-from mailcow_mcp.config import load_settings
+from mailcow_mcp.config import Endpoint, load_settings
+from mailcow_mcp.crypto import Credentials
+from mailcow_mcp.imap import MAX_SESSION_AGE, AuthenticationFailed, ImapPool, _Slot
 from mailcow_mcp.server import build, close_runtime
 
-from .conftest import ALICE, append, imap, requires_dovecot
+from .conftest import ALICE, IMAP_PORT, append, imap, requires_dovecot
 
 pytestmark = requires_dovecot
 
@@ -374,3 +376,29 @@ def test_imap_connection_survives_server_side_logout(mail_env):
     assert conn.alive()
     conn.close()
     assert not conn.alive()
+
+
+async def test_pooled_session_is_cut_off_once_dovecot_refuses_the_password(mail_env):
+    """Security review finding 1: Dovecot never re-checks a logged-in session, so the pool must
+    log in again from time to time. Simulated: a session opened while the password still worked,
+    stored under credentials Dovecot now refuses, as after the app password was deleted."""
+    pool = ImapPool(Endpoint("127.0.0.1", IMAP_PORT, "starttls"), tls_verify=False)
+    deleted = Credentials(ALICE.username, "deleted-app-password")
+    session = pool.new_connection()
+    session.login(ALICE)
+    pool._slots[deleted.fingerprint] = _Slot(conn=session)
+    try:
+        assert await pool.run(deleted, lambda c: c.select("INBOX")) >= 0  # the session still works
+        session.logged_in_at -= MAX_SESSION_AGE + 1
+        with pytest.raises(AuthenticationFailed):
+            await pool.run(deleted, lambda c: c.select("INBOX"))
+        assert session.conn is None  # logged out
+        # with a working password the pool simply logs in again
+        await pool.run(ALICE, lambda c: c.select("INBOX"))
+        fresh = pool._slots[ALICE.fingerprint].conn
+        assert fresh is not None
+        fresh.logged_in_at -= MAX_SESSION_AGE + 1
+        await pool.run(ALICE, lambda c: c.select("INBOX"))
+        assert pool._slots[ALICE.fingerprint].conn is not fresh
+    finally:
+        await pool.close()

@@ -1,11 +1,13 @@
 """HTTP transport with OAuth, logins checked by real Dovecot, tokens in real Redis."""
 
+import asyncio
 import time
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 from mailcow_mcp.crypto import Credentials
+from mailcow_mcp.store import make_store
 from tests.test_oauth_http import (
     PUBLIC,
     REDIRECT,
@@ -120,3 +122,61 @@ async def test_stale_password_revokes_the_grant(http_env):
             data={"grant_type": "refresh_token", "refresh_token": issued.refresh_token, "client_id": client_id},
         )
         assert refreshed.status_code == 400
+
+
+async def test_refresh_is_refused_once_dovecot_refuses_the_password(http_env):
+    """Security review finding 1: a refresh re-checks the password with Dovecot."""
+    async with open_client(store=None) as client:
+        app_routes = client._transport.app.app.router.routes  # type: ignore[attr-defined]
+        provider = next(
+            r.endpoint.__self__
+            for r in app_routes
+            if getattr(r, "path", "") == "/login" and hasattr(r.endpoint, "__self__")
+        )
+        client_id = await register(client)
+        stale = await provider._issue(
+            client_id=client_id,
+            scopes=["mail.read"],
+            resource=None,
+            creds=Credentials(ALICE.username, "deleted-app-password"),
+            grant=f"it-{time.time_ns()}",
+        )
+        r = await client.post(
+            "/mcp/token",
+            data={"grant_type": "refresh_token", "refresh_token": stale.refresh_token, "client_id": client_id},
+        )
+        assert r.status_code == 400 and r.json()["error"] == "invalid_grant"
+        assert (await mcp(client, stale.access_token, "tools/list")).status_code == 401
+
+        good = await provider._issue(
+            client_id=client_id,
+            scopes=["mail.read"],
+            resource=None,
+            creds=ALICE,
+            grant=f"it-{time.time_ns()}",
+        )
+        r = await client.post(
+            "/mcp/token",
+            data={"grant_type": "refresh_token", "refresh_token": good.refresh_token, "client_id": client_id},
+        )
+        assert r.status_code == 200, r.text
+
+
+async def test_redis_take_and_decr(http_env):
+    """The atomic redemption and rate-limit undo against real Redis."""
+    store = make_store("redis", "127.0.0.1", int(REDIS_PORT), "it-redis-password")
+    key = f"it-take-{time.time_ns()}"
+    try:
+        await store.put(key, {"a": 1}, 60)
+        results = await asyncio.gather(store.take(key), store.take(key))
+        assert sorted(results, key=bool) == [None, {"a": 1}]
+        assert await store.incr(key, 60) == 1
+        await store.decr(key)
+        assert await store.incr(key, 60) == 1
+        await store.delete(key)
+        await store.decr(key)  # a missing key is not created
+        assert await store.incr(key, 60) == 1
+        assert 0 < await store._redis.ttl("MCP_" + key) <= 60
+    finally:
+        await store.delete(key)
+        await store.close()

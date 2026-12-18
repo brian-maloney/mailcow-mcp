@@ -64,6 +64,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Check that the branch name cannot pass for a release tag
+        if: github.ref_type == 'branch'
+        run: |
+          # branches publish an image tag named after the branch
+          if printf '%s' "${GITHUB_REF_NAME}" | grep -Eq '^(latest|sha-.*|v?[0-9]+(\.[0-9]+)*([-+.].*)?)$'; then
+            echo "::error::branch ${GITHUB_REF_NAME} would publish an image tag that looks like a release; rename it"
+            exit 1
+          fi
+
       - name: Check that the tag matches the package version
         if: github.ref_type == 'tag'
         run: |

@@ -17,25 +17,29 @@ MCP_SECRET=
 # on the sign-in page; read is always included.
 #   read    search and read mail
 #   modify  move and flag mail, move it to Trash, create folders, save drafts,
-#           release quarantine, manage temporary aliases
+#           release quarantine, manage temporary aliases (with MCP_API_KEY)
 #   delete  delete mail for good, including from Trash (off by default; the sign-in
 #           page leaves it unticked even when offered)
 #   send    send and forward mail
 MCP_PERMISSIONS=read,modify,send
 
-# Optional comma-separated scheme://host[:port][/path] patterns that OAuth redirect URIs
-# must match, to allow only known MCP clients. Empty allows any client. Scheme and host
-# match exactly; port * allows any port; the path may use * wildcards.
+# Recommended: comma-separated scheme://host[:port][/path] patterns that OAuth redirect
+# URIs must match, to allow only known MCP clients. Empty allows any client, which lets
+# anyone send your users a sign-in link that hands the login to a site of their choosing.
+# Scheme and host match exactly; port * allows any port; the path may use * wildcards;
+# http is accepted for localhost only.
 # Example: https://claude.ai/api/mcp/auth_callback,http://127.0.0.1:*,http://localhost:*
 MCP_REDIRECT_URI_ALLOWLIST=
 
 # Optional mailcow API access for quarantine, temporary aliases and admin tools.
 # Create the keys under System > Configuration > Access > API, allowing access
 # from the MCP container's address (IPV4_NETWORK.247, e.g. 172.22.1.247).
-# The read-write key enables releasing quarantine and managing temporary aliases.
+# The read-write key enables releasing quarantine and managing temporary aliases, for
+# every mailbox: mailcow's per-mailbox ACLs for these cannot be checked through the API.
 #MCP_API_URL=https://nginx-mailcow
 MCP_API_KEY=
 MCP_API_KEY_READ_ONLY=
 
-# Comma-separated mailboxes that get the read-only admin tools (needs an API key).
+# Comma-separated mailboxes that may use the read-only admin tools (needs an API key).
+# They must also tick the admin permission when they connect an app.
 MCP_ADMIN_USERS=
