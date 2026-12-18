@@ -29,7 +29,9 @@ How it fits mailcow:
   login to Dovecot, so `mailcowauth.php` decides as for any client:
   inactive mailboxes, `imap_access`/`smtp_access`, app-password protocol
   restrictions, identity providers and "Last logins" all apply. Deleting the
-  app password disconnects the assistant.
+  app password disconnects the assistant within about two minutes (pooled
+  IMAP sessions log in again every two minutes, and token refreshes re-check
+  the password).
 * Mail goes over IMAP to Dovecot and SMTP submission to Postfix with the
   user's own login: no master user, no direct maildir access, all sender and
   rate-limit checks apply.
@@ -44,16 +46,24 @@ How it fits mailcow:
   `MCP_REDIRECT_URI_ALLOWLIST`.
 * Optional, with an API key: quarantine (list/release own items), temporary
   aliases, and read-only admin tools (status, domains, mailboxes, queue,
-  logs, netfilter) for mailboxes listed in `MCP_ADMIN_USERS`.
+  logs, netfilter) for mailboxes listed in `MCP_ADMIN_USERS`, behind a
+  separate `mailcow.admin` permission they must tick. The API cannot read a
+  user's ACL, so with the read-write key the quarantine and alias ACLs are
+  not applied; the docs say so.
 
 ### Security model
 
 * Tokens are random; Redis keys are HMACs of them (`MCP_` prefix). The app
   password is stored only AES-GCM encrypted under a key derived from the
   token, so a Redis dump, even with `MCP_SECRET`, holds no usable credential.
-* Logins are rate limited per client IP and per mailbox. Dovecot gets the
+* Failed logins are limited per client address (IPv6 per /64) and, higher,
+  per mailbox, so one address can neither spray passwords nor lock a user
+  out. Anonymous client registration is size- and rate-limited, and unused
+  registrations expire after a day. Dovecot gets the
   client address via IMAP `ID` (`login_trusted_networks` for the container
   only), so failed logins reach netfilter under the attacker's address.
+* Codes and refresh tokens are redeemed atomically; a reused one revokes the
+  whole grant.
 * Every tool acts on the mailbox from the token; API-backed tools check that
   items belong to it (same rule as the `user` role).
 * The consent page names the client and its redirect host, sets

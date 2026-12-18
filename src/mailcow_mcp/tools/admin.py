@@ -5,7 +5,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver import MCPServer
 from pydantic import Field
 
-from ..oauth import SCOPE_READ
+from ..oauth import SCOPE_ADMIN
 from ..runtime import Requirement, Runtime
 from . import add
 from .account import iso, pick
@@ -33,7 +33,7 @@ def _filter(rows: list[dict[str, Any]], query: str | None, *fields: str) -> list
 
 
 def register(server: MCPServer, rt: Runtime) -> None:
-    req = Requirement(scope=SCOPE_READ, api=True, admin=True)
+    req = Requirement(scope=SCOPE_ADMIN, api=True, admin=True)
 
     async def admin_status() -> dict[str, Any]:
         """mailcow version, container states and mail storage usage."""

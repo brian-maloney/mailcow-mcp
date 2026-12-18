@@ -88,7 +88,7 @@ class Runtime:
         """Granted to this app, and still enabled on the server (it may have been turned off since)."""
         return scope in user.scopes and scope in self.settings.scopes
 
-    def check(self, name: str) -> None:
+    def check(self, name: str) -> User:
         user = self.current_user()
         if user is None:
             raise ToolError("not signed in")
@@ -99,6 +99,16 @@ class Runtime:
                     f"this app was not given the {req.scope!r} permission; reconnect it and allow that permission"
                 )
             raise ToolError(f"{name} is not available for this mailbox on this server")
+        return user
+
+    async def ensure_login(self, user: User) -> None:
+        """For tools that do not use IMAP: check that the mailbox login still works, as the
+        mail tools do on every call. The pooled session makes this free most of the time, and
+        it is re-checked with a fresh login every few minutes, so a deleted app password also
+        cuts off the mailcow API tools."""
+        if user.grant is None:  # stdio: credentials from the local configuration
+            return
+        await self.mail(user, lambda _conn: None)
 
     # --- services with error mapping --------------------------------------------
 

@@ -19,6 +19,9 @@ from .redirects import RedirectPattern
 # users choose among the ones the server offers on the sign-in page.
 PERMISSIONS = ("read", "modify", "delete", "send")
 DEFAULT_PERMISSIONS = ("read", "modify", "send")
+# The admin tools have a scope of their own, offered when MCP_ADMIN_USERS is set and granted
+# only to those mailboxes, so that connecting an admin mailbox does not silently include them.
+ADMIN_SCOPE = "mailcow.admin"
 
 
 class ConfigError(ValueError):
@@ -130,6 +133,7 @@ class Settings:
     redirect_uri_allowlist: tuple[RedirectPattern, ...] = ()
     trusted_proxies: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = ()
     login_rate_limit: int = 10
+    registration_rate_limit: int = 20
     max_message_bytes: int = 50 * 1024 * 1024
     max_attachment_bytes: int = 10 * 1024 * 1024
 
@@ -144,7 +148,8 @@ class Settings:
     @property
     def scopes(self) -> frozenset[str]:
         """OAuth scopes this server grants at most."""
-        return frozenset(f"mail.{p}" for p in self.permissions)
+        admin = {ADMIN_SCOPE} if self.admin_users and self.api_enabled else set()
+        return frozenset(f"mail.{p}" for p in self.permissions) | admin
 
     @property
     def api_writable(self) -> bool:
@@ -235,6 +240,7 @@ def load_settings(transport: str | None = None) -> Settings:
         redirect_uri_allowlist=_redirect_patterns(),
         trusted_proxies=tuple(proxies),
         login_rate_limit=_int("MCP_LOGIN_RATE_LIMIT", 10, 1),
+        registration_rate_limit=_int("MCP_REGISTRATION_RATE_LIMIT", 20, 1),
         max_message_bytes=_int("MCP_MAX_MESSAGE_BYTES", 50 * 1024 * 1024, 1024),
         max_attachment_bytes=_int("MCP_MAX_ATTACHMENT_BYTES", 10 * 1024 * 1024, 1024),
         username=_env("MAILCOW_USERNAME"),

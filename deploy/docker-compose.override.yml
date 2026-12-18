@@ -9,6 +9,14 @@ services:
     # Build from a checkout of mailcow-mcp, or use a published image.
     image: ${MCP_IMAGE:-mailcow-mcp:local}
     restart: always
+    # it needs no privileges and writes nothing to disk
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       - dovecot-mailcow
       - postfix-mailcow

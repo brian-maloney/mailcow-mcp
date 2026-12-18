@@ -2,7 +2,9 @@
 
 The API key is admin-level, so every tool here works only on the mailbox from
 the token, and checks that an item belongs to it before changing it (the same
-rule mailcow applies to its own ``user`` role).
+rule mailcow applies to its own ``user`` role). mailcow's per-mailbox ACLs for
+quarantine and temporary aliases cannot be read through the API and so are not
+applied here; the README says so where the API keys are set up.
 """
 
 from datetime import UTC, datetime

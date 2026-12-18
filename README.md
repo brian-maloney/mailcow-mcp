@@ -8,7 +8,7 @@ if allowed, send.
 * **mailcow authentication.** Users sign in with a mailcow **app password**. The server checks it
   with an IMAP login to Dovecot, so mailcow decides exactly as for any mail client: inactive
   mailboxes, protocol access, app-password restrictions, identity providers. Deleting the app
-  password disconnects the assistant.
+  password disconnects the assistant within about two minutes.
 * **No privileged access.** Mail is read over IMAP and sent over SMTP submission *as the user*.
   No master user, no maildir access; Postfix sender checks and rate limits apply.
 * **Standard MCP OAuth.** OAuth 2.1 with PKCE, dynamic client registration and discovery, so
@@ -17,7 +17,8 @@ if allowed, send.
   changes (move, flag, Trash, drafts), sending, and, only if ticked, permanent deletion.
   Without that, anything the assistant deletes can be restored from Trash.
 * **mailcow extras** (optional, with an API key): quarantine, temporary aliases, account details,
-  and read-only admin tools (status, domains, mailboxes, queue, logs, netfilter bans).
+  and read-only admin tools (status, domains, mailboxes, queue, logs, netfilter bans), which need a
+  separate permission that only listed admins can grant.
 
 See [DESIGN.md](DESIGN.md) for the architecture and security model.
 
@@ -41,7 +42,7 @@ See [DESIGN.md](DESIGN.md) for the architecture and security model.
 | `get_account` | read + API | Quota, protocol access, last logins, aliases |
 | `list_quarantine` / `release_quarantine` | read / modify + API | Your quarantined mail |
 | `list_spam_aliases` / `create_spam_alias` / `delete_spam_alias` | read / modify + API | Temporary aliases |
-| `admin_*` | admins + read-only API key | `admin_status`, `admin_list_domains`, `admin_list_mailboxes`, `admin_list_aliases`, `admin_mail_queue`, `admin_logs`, `admin_quarantine`, `admin_netfilter_bans` |
+| `admin_*` | `mailcow.admin` + API key | `admin_status`, `admin_list_domains`, `admin_list_mailboxes`, `admin_list_aliases`, `admin_mail_queue`, `admin_logs`, `admin_quarantine`, `admin_netfilter_bans` |
 
 Tools a user cannot use are not listed for them. Tools carry MCP annotations (read-only,
 destructive, open-world), so clients can ask before deleting or sending.
@@ -109,6 +110,13 @@ The API key is admin-level. The server only ever uses it for the signed-in mailb
 ownership before changing anything, but treat the container accordingly. Consider starting
 without API keys, then adding the read-only key, and the read-write key only if you need it.
 
+**mailcow's per-mailbox ACLs do not apply to these tools.** mailcow decides whether a user may
+handle their quarantine or create temporary aliases from the mailbox's ACL (*Edit mailbox >
+ACL*), but its API has no way to read that ACL, and API-key requests always act as admin. With
+the read-write key, every mailbox can release its own quarantined mail and manage its own
+temporary aliases through MCP, even where the ACL denies it in the mailcow UI. If you rely on
+those ACLs, do not set `MCP_API_KEY`; with only the read-only key, users can list but not change.
+
 ### Before exposing it
 
 * **Real client addresses.** Login rate limits and netfilter bans need the client's real IP.
@@ -124,13 +132,20 @@ without API keys, then adding the read-only key, and the read-write key only if 
 
   Then check that Dovecot's log shows the client address (`rip=`) for MCP sign-ins.
 * **A new sign-in page.** `/mcp/login` on your mail hostname accepts mailbox credentials, like
-  SOGo does. It is rate limited per IP and per mailbox (`MCP_LOGIN_RATE_LIMIT`), and with
-  [deploy/dovecot-extra.conf](deploy/dovecot-extra.conf) failed attempts count towards mailcow's
-  netfilter bans under the client's address. Dovecot accepts the mailbox password there as well as
-  app passwords; ask users to use an app password, which can be limited to IMAP/SMTP and revoked.
-* **Which clients may connect.** By default any MCP client can register. To allow only known ones,
-  set `MCP_REDIRECT_URI_ALLOWLIST`, e.g.
-  `https://claude.ai/api/mcp/auth_callback,http://127.0.0.1:*,http://localhost:*`.
+  SOGo does. Failed attempts are limited per client address (an IPv6 /64 counts as one) and, at
+  five times that, per mailbox (`MCP_LOGIN_RATE_LIMIT`), so a single address can neither try many
+  passwords nor lock a user out. With [deploy/dovecot-extra.conf](deploy/dovecot-extra.conf) failed
+  attempts also count towards mailcow's netfilter bans under the client's address. Dovecot accepts
+  the mailbox password there as well as app passwords; ask users to use an app password, which can
+  be limited to IMAP/SMTP and revoked.
+* **Which clients may connect (recommended).** By default any MCP client can register, and
+  registering is anonymous, so anyone can send your users a link to a genuine sign-in page on your
+  mail hostname that names an app of their choosing and returns to their own site. The page shows
+  where it returns to, but an allowlist removes the risk. Set `MCP_REDIRECT_URI_ALLOWLIST` to the
+  clients you use, e.g. `https://claude.ai/api/mcp/auth_callback,http://127.0.0.1:*,http://localhost:*`.
+  Plain `http://` redirect URIs are only accepted for the user's own machine (localhost).
+  Registration is rate limited per address (`MCP_REGISTRATION_RATE_LIMIT`) and for the server, and
+  registrations nobody signs in with expire after a day.
 
 ### Container images
 
@@ -209,7 +224,8 @@ All settings are environment variables. In the add-on and upstream setups they c
 | `MAILCOW_API_KEY` / `MAILCOW_API_KEY_READ_ONLY` (`_FILE`) | | API keys (from `MCP_API_KEY` / `MCP_API_KEY_READ_ONLY`) |
 | `MCP_TRUSTED_PROXIES` | `127.0.0.1/32,::1/128` | Peers whose `X-Real-IP` is believed |
 | `MCP_ACCESS_TOKEN_TTL` / `MCP_REFRESH_TOKEN_TTL` | `3600` / `2592000` | Token lifetimes in seconds (`0` disables refresh tokens) |
-| `MCP_LOGIN_RATE_LIMIT` | `10` | Sign-in attempts per IP and per mailbox per 15 minutes |
+| `MCP_LOGIN_RATE_LIMIT` | `10` | Failed sign-ins per client address per 15 minutes; a mailbox accepts five times as many from all addresses together |
+| `MCP_REGISTRATION_RATE_LIMIT` | `20` | Client registrations per address per hour; the server accepts ten times as many in total |
 | `MCP_MAX_MESSAGE_BYTES` / `MCP_MAX_ATTACHMENT_BYTES` | 50 MiB / 10 MiB | Size limits for reading |
 | `MAILCOW_USERNAME` / `MAILCOW_PASSWORD` (`_FILE`) | | stdio mode credentials |
 | `SKIP_MCP` | `n` | `y` keeps the container idle |
@@ -225,10 +241,14 @@ server offers; each user then chooses on the sign-in page.
 | `modify` | Move, flag, move to Trash, create folders, save drafts, release quarantine, temporary aliases | ticked |
 | `delete` | Delete mail for good, including emptying it from Trash | unticked |
 | `send` | Send, reply and forward | ticked |
+| `mailcow.admin` | The read-only `admin_*` tools | unticked; offered when `MCP_ADMIN_USERS` is set, granted only to those mailboxes |
 
 IMAP deletion cannot be undone, so it is a permission of its own and is not offered by default.
 Add it with `MCP_PERMISSIONS=read,modify,delete,send`. Removing a permission also takes effect
 for apps that were already connected.
+
+The sign-in page describes what each permission covers on your server, including the mailcow API
+tools it unlocks (with the read-write key, `modify` includes releasing quarantined mail).
 
 ## Development
 
@@ -272,6 +292,9 @@ CI refuses to publish a tag that does not match `__version__`.
   revocation requests from clients that omit it are rejected; their tokens still expire normally.
 * A single container keeps per-user IMAP connections in memory; it is not meant to be scaled to
   several replicas.
+* Refresh tokens are single use. If one is presented again after it was exchanged (for example a
+  client that retries a refresh whose response it lost), the server assumes it leaked and revokes
+  the whole connection, and the user signs in again.
 
 ## License
 

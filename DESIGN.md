@@ -7,8 +7,10 @@ covers installation and use.
 
 Give MCP clients (Claude, IDE agents, the MCP Inspector, ...) access to a
 mailcow mailbox through a component that runs **inside the mailcow stack**,
-authenticates against mailcow itself, and respects every policy mailcow
-already enforces. It replaces generic IMAP bridges that need a
+authenticates against mailcow itself, and respects the policies mailcow
+already enforces (for mail access completely, since that goes through
+Dovecot and Postfix as the user; for the optional API tools see the
+exception under Tools). It replaces generic IMAP bridges that need a
 mailbox password pasted into a third-party service.
 
 Non-goals: being a general IMAP/MCP bridge for arbitrary providers, or a
@@ -67,10 +69,18 @@ Permissions are OAuth scopes, and the consent page lets the user choose:
 | `mail.modify` | moving, flagging, moving to Trash, folders, drafts, quarantine release, temporary aliases | ticked |
 | `mail.delete` | deleting for good, including from Trash | unticked |
 | `mail.send` | sending and forwarding | ticked |
+| `mailcow.admin` | the read-only `admin_*` tools | unticked, offered only when `MCP_ADMIN_USERS` is set |
 
 IMAP deletion (`\Deleted` + `EXPUNGE`) is final, so it is kept apart from
 `mail.modify`: with `mail.modify` alone nothing is ever expunged, and
 everything an assistant removes can be restored from Trash.
+
+The admin tools read server-wide data (every mailbox's quarantine, logs), so
+they have a scope of their own rather than riding on `mail.read`: an admin
+who connects an assistant to their own mailbox has to tick it, and it is
+dropped after sign-in for mailboxes not listed in `MCP_ADMIN_USERS`. The
+consent page labels also name the mailcow API tools a scope unlocks on this
+server (quarantine release and temporary aliases under `mail.modify`).
 
 Admins set which scopes the server offers with `MCP_PERMISSIONS` (default
 `read,modify,send`, so permanent deletion is off), and which clients may
@@ -83,8 +93,17 @@ Redirect URIs decide where authorization codes go, so they are parsed strictly
 fragments, backslashes, whitespace or unusual host characters are refused
 outright, because browsers may read them differently from Python. Allowlist
 patterns compare scheme, host, port and path separately rather than as one
-glob. Registered clients are re-checked on every use, so tightening the
+glob. Plain `http` is accepted only for loopback hosts (native apps).
+Registered clients are re-checked on every use, so tightening the
 allowlist also locks out clients registered before.
+
+Registration is anonymous and writes to mailcow's Redis, which has no memory
+limit, so it is bounded: a 16 KiB request body, a 100-character printable
+client name, at most 10 redirect URIs, a per-address and a server-wide rate
+limit, and a 24-hour lifetime for registrations nobody has signed in with
+(the first sign-in extends it to 180 days). The consent page quotes the
+client name and says it is unverified; the redirect host is the reliable
+part.
 
 ### Credential storage
 
@@ -103,14 +122,34 @@ on its own:
 
 Revocation follows mailcow: delete or change the app password and the next
 IMAP login fails. The server then revokes the whole grant, so the client gets
-`401` and starts a fresh login. Clients can also revoke explicitly through
-the RFC 7009 endpoint.
+`401` and starts a fresh login. Because Dovecot never re-checks the password
+of a session that is already logged in, the server makes sure such a login
+happens often enough:
+
+* pooled IMAP sessions are replaced by a fresh login after two minutes, even
+  when they are in constant use;
+* tools that use only the mailcow API check the login through the same pool;
+* every refresh-token exchange checks the password with a fresh login.
+
+Clients can also revoke explicitly through the RFC 7009 endpoint.
+
+Codes and refresh tokens are redeemed with an atomic get-and-delete, so two
+concurrent requests cannot both succeed. A redeemed value leaves a tombstone;
+presenting it again revokes the grant (RFC 9700 §4.14.2), because one of the
+two parties holding it should not. Revocation marks the grant before deleting
+its tokens, and issuing checks the mark after recording new ones, so tokens
+issued during a revocation do not escape it.
 
 ### Brute-force protection
 
-The login form is rate limited per client IP and per username in the store.
-Dovecot sees connections from the container's private address, which
-mailcow's netfilter never bans, so the server limits attempts itself. It also
+The login form limits failed attempts in the store: per client address
+(`MCP_LOGIN_RATE_LIMIT`, IPv6 counted per /64) and, at five times that, per
+mailbox from all addresses. Successful sign-ins do not count and do not reset
+anything, so a valid login of one's own cannot clear the address's counter,
+and one address cannot lock another user out. Refused attempts are not
+counted, so hammering at the limit does not extend it. Dovecot sees
+connections from the container's private address, which mailcow's netfilter
+never bans, so the server limits attempts itself. It also
 sends the real client address in an IMAP `ID` command (`x-originating-ip`).
 Dovecot honours it only for networks listed in `login_trusted_networks`;
 adding the container's address there (see README) makes failed logins appear
@@ -145,10 +184,16 @@ Design rules:
 * Message content is untrusted third-party data. Server instructions say so,
   and HTML bodies are turned into plain text rather than passed through.
 * Tools are hidden from users who cannot call them: API tools when no key is
-  configured, admin tools for mailboxes not in `MCP_ADMIN_USERS`.
+  configured, admin tools for mailboxes not in `MCP_ADMIN_USERS` or without
+  the `mailcow.admin` scope.
 * mailcow API calls that act for a user check ownership first (for example a
   quarantine item's recipient must be the authenticated mailbox, the same rule
   mailcow applies to the `user` role).
+* Exception: mailcow also gates quarantine handling and temporary aliases on
+  the mailbox's ACL. The API offers no way to read a user's ACL, and API-key
+  sessions always act as admin, so these tools cannot honour it. The README
+  says so next to the API key setup: without `MCP_API_KEY` the write tools
+  are off.
 
 ## Transports
 
@@ -164,8 +209,12 @@ Design rules:
   supports. Full-text search uses mailcow's Dovecot FTS when enabled.
 * Results are newest first (`SORT (REVERSE ARRIVAL)` when available).
 * Each user gets one pooled connection, serialised by a lock, closed after a
-  few idle minutes. The pool key includes a hash of the password, so a changed
-  password never reuses an old session.
+  few idle minutes and replaced by a fresh login after two minutes (see
+  Credential storage). The pool key includes a hash of the password, so a
+  changed password never reuses an old session.
+* Every command argument is checked for NUL, CR and LF before it is sent,
+  whatever the Python version's `imaplib` checks; keywords must match
+  `\$?[A-Za-z0-9_.-]{1,64}` in full.
 
 ## Upstream integration
 

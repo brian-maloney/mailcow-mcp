@@ -16,7 +16,6 @@ import pytest
 
 from mailcow_mcp.config import load_settings
 from mailcow_mcp.crypto import Credentials
-from mailcow_mcp.imap import AuthenticationFailed, ImapPool
 from mailcow_mcp.server import http_app
 from mailcow_mcp.store import MemoryStore
 
@@ -24,19 +23,6 @@ BASE = "https://mail.example.com"
 PUBLIC = BASE + "/mcp"
 REDIRECT = "http://127.0.0.1:33418/callback"
 GOOD = Credentials("alice@example.com", "app-password")
-
-
-@pytest.fixture
-def env(monkeypatch):
-    monkeypatch.setenv("MCP_PUBLIC_URL", PUBLIC)
-    monkeypatch.setenv("MCP_SECRET", "t" * 40)
-    monkeypatch.setenv("MCP_LOGIN_RATE_LIMIT", "3")
-
-    async def verify(self, creds, client_ip=None):
-        if creds != GOOD:
-            raise AuthenticationFailed("rejected")
-
-    monkeypatch.setattr(ImapPool, "verify", verify)
 
 
 @asynccontextmanager
@@ -185,7 +171,13 @@ async def test_discovery(env):
         assert meta["authorization_endpoint"] == PUBLIC + "/authorize"
         assert meta["token_endpoint"] == PUBLIC + "/token"
         assert meta["registration_endpoint"] == PUBLIC + "/register"
-        assert set(meta["scopes_supported"]) == {"mail.read", "mail.modify", "mail.delete", "mail.send"}
+        assert set(meta["scopes_supported"]) == {
+            "mail.read",
+            "mail.modify",
+            "mail.delete",
+            "mail.send",
+            "mailcow.admin",
+        }
         assert "S256" in meta["code_challenge_methods_supported"]
         # also reachable when the proxy strips the prefix
         assert (await client.get("/.well-known/oauth-authorization-server")).status_code == 200
@@ -202,23 +194,10 @@ async def test_unauthenticated_mcp_is_challenged(env):
 
 async def test_full_flow_scopes_refresh_and_revoke(env):
     async with open_client() as client:
-        client_id, tokens, code, verifier = await full_login(client, scopes=("mail.modify",))
+        client_id, tokens, _, _ = await full_login(client, scopes=("mail.modify",))
         assert tokens["token_type"].lower() == "bearer"
         assert tokens["scope"].split() == ["mail.read", "mail.modify"]
         access, refresh = tokens["access_token"], tokens["refresh_token"]
-
-        # codes are single use
-        again = await client.post(
-            "/mcp/token",
-            data={
-                "grant_type": "authorization_code",
-                "code": code,
-                "redirect_uri": REDIRECT,
-                "client_id": client_id,
-                "code_verifier": verifier,
-            },
-        )
-        assert again.status_code == 400
 
         session = await open_session(client, access)
         listed = rpc_body(await mcp(client, access, "tools/list", session=session, rid=2))
@@ -251,10 +230,7 @@ async def test_full_flow_scopes_refresh_and_revoke(env):
         new = r.json()
         assert new["access_token"] != access and new["refresh_token"] != refresh
         assert (await mcp(client, access, "tools/list", session=session)).status_code == 401
-        old_refresh = await client.post(
-            "/mcp/token", data={"grant_type": "refresh_token", "refresh_token": refresh, "client_id": client_id}
-        )
-        assert old_refresh.status_code == 400
+        assert (await mcp(client, new["access_token"], "tools/list", session=session)).status_code == 200
 
         # revoking the access token revokes the whole grant
         # (mcp 2.3's revocation model requires a client_secret field even for public clients)

@@ -19,7 +19,7 @@ from . import __version__
 from .config import Settings
 from .imap import ImapPool
 from .mailcow_api import MailcowApi
-from .oauth import ALL_SCOPES, MailcowOAuthProvider
+from .oauth import ALL_SCOPES, MailcowOAuthProvider, RegistrationGuard
 from .runtime import Runtime
 from .smtp import Submitter
 from .store import Store, make_store
@@ -55,8 +55,11 @@ class MailcowMCPServer(MCPServer):
         return [t for t in tools if self.rt.allowed(t.name, user)]
 
     async def call_tool(self, name: str, arguments: dict[str, Any], context: Context | None = None) -> Any:
-        if name in self.rt.requirements:
-            self.rt.check(name)
+        req = self.rt.requirements.get(name)
+        if req is not None:
+            user = self.rt.check(name)
+            if req.api:
+                await self.rt.ensure_login(user)
         return await super().call_tool(name, arguments, context)
 
 
@@ -166,4 +169,6 @@ def http_app(settings: Settings, store: Store | None = None) -> ASGIApp:
                 await close_runtime(rt)
 
     app.router.lifespan_context = lifespan
+    assert rt.provider is not None
+    app.add_middleware(RegistrationGuard, provider=rt.provider)
     return StripPrefix(app, prefix)
