@@ -8,7 +8,6 @@ serves the login page where the user proves who they are with a mailcow
 
 from __future__ import annotations
 
-import fnmatch
 import hashlib
 import hmac
 import html
@@ -37,6 +36,7 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 from .config import Settings
 from .crypto import Credentials, SealError, lookup_key, new_token, seal, unseal
 from .imap import AuthenticationFailed, ImapPool, MailError, Unavailable
+from .redirects import parse_redirect_uri
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -101,7 +101,14 @@ class MailcowOAuthProvider:
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         data = await self.store.get(f"client:{_hash(client_id)}")
-        return OAuthClientInformationFull.model_validate(data) if data else None
+        if not data:
+            return None
+        client = OAuthClientInformationFull.model_validate(data)
+        # re-checked on every use: the allowlist may have been tightened since registration
+        if not all(self.redirect_allowed(str(uri)) for uri in client.redirect_uris or []):
+            log.warning("client %s has a redirect URI that is no longer allowed", client_id[:8])
+            return None
+        return client
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
         for uri in client_info.redirect_uris or []:
@@ -112,11 +119,11 @@ class MailcowOAuthProvider:
         await self.store.put(f"client:{_hash(client_info.client_id)}", client_info.model_dump(mode="json"), CLIENT_TTL)
 
     def redirect_allowed(self, uri: str) -> bool:
-        parts = urlsplit(uri)
-        if parts.scheme in ("javascript", "data", "file", "vbscript"):
+        target = parse_redirect_uri(uri)
+        if target is None:
             return False
         allow = self.settings.redirect_uri_allowlist
-        return not allow or any(fnmatch.fnmatchcase(uri, pattern) for pattern in allow)
+        return not allow or any(pattern.matches(target) for pattern in allow)
 
     # --- authorization ----------------------------------------------------------
 
@@ -416,7 +423,8 @@ class MailcowOAuthProvider:
     def _render_login(
         self, request_id: str, pending: dict[str, Any], error: str = "", status: int = 200
     ) -> HTMLResponse:
-        redirect_host = urlsplit(pending["redirect_uri"]).netloc or pending["redirect_uri"]
+        target = parse_redirect_uri(pending["redirect_uri"])
+        redirect_host = target.display if target else pending["redirect_uri"]
         client = pending["client_name"] or "An MCP client"
         mailcow = urlsplit(self.settings.public_url)
         user_ui = f"{mailcow.scheme}://{mailcow.netloc}/user"

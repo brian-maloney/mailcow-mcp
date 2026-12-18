@@ -99,7 +99,31 @@ Create an API key under **System > Configuration > Access > API**, allowing acce
   aliases. Admin tools stay read-only either way.
 
 The API key is admin-level. The server only ever uses it for the signed-in mailbox, and checks
-ownership before changing anything, but treat the container accordingly.
+ownership before changing anything, but treat the container accordingly. Consider starting
+without API keys, then adding the read-only key, and the read-write key only if you need it.
+
+### Before exposing it
+
+* **Real client addresses.** Login rate limits and netfilter bans need the client's real IP.
+  mcp-mailcow believes the `X-Real-IP` that mailcow's nginx sets from `$remote_addr`. If another
+  reverse proxy (Traefik, Caddy, a load balancer) sits in front of mailcow, `$remote_addr` is that
+  proxy, and all sign-ins share one rate limit. Configure nginx's real IP module for it, for example
+  in `data/conf/nginx/site.real-ip.custom` (included in every server block):
+
+  ```nginx
+  set_real_ip_from 172.22.1.1;        # the proxy's address as mailcow sees it
+  real_ip_header X-Forwarded-For;
+  ```
+
+  Then check that Dovecot's log shows the client address (`rip=`) for MCP sign-ins.
+* **A new sign-in page.** `/mcp/login` on your mail hostname accepts mailbox credentials, like
+  SOGo does. It is rate limited per IP and per mailbox (`MCP_LOGIN_RATE_LIMIT`), and with
+  [deploy/dovecot-extra.conf](deploy/dovecot-extra.conf) failed attempts count towards mailcow's
+  netfilter bans under the client's address. Dovecot accepts the mailbox password there as well as
+  app passwords; ask users to use an app password, which can be limited to IMAP/SMTP and revoked.
+* **Which clients may connect.** By default any MCP client can register. To allow only known ones,
+  set `MCP_REDIRECT_URI_ALLOWLIST`, e.g.
+  `https://claude.ai/api/mcp/auth_callback,http://127.0.0.1:*,http://localhost:*`.
 
 ### Upstream integration
 
@@ -158,7 +182,7 @@ All settings are environment variables. In the add-on and upstream setups they c
 | `MCP_TLS_VERIFY` | `n` in the stack, `y` in stdio | Verify IMAP/SMTP certificates (inside the stack the internal names do not match the certificate, as for SOGo) |
 | `MCP_TLS_SERVER_NAME` | | Name to verify certificates against |
 | `MCP_PERMISSIONS` | `read,modify,send` | What users may grant: `read`, `modify`, `delete`, `send` (see below) |
-| `MCP_REDIRECT_URI_ALLOWLIST` | | Comma-separated globs; only clients with matching redirect URIs may register |
+| `MCP_REDIRECT_URI_ALLOWLIST` | | Comma-separated `scheme://host[:port][/path]` patterns; only clients whose redirect URIs match may connect. Host and scheme match exactly (`*.example.com` for subdomains); port `*` means any port, no port the default one; the path may use `*`, and no path allows any path |
 | `MCP_ADMIN_USERS` | | Mailboxes that get the admin tools |
 | `MAILCOW_API_URL` | `https://nginx-mailcow:${HTTPS_PORT}` when a key is set | mailcow API base URL |
 | `MAILCOW_API_KEY` / `MAILCOW_API_KEY_READ_ONLY` (`_FILE`) | | API keys (from `MCP_API_KEY` / `MCP_API_KEY_READ_ONLY`) |

@@ -104,10 +104,11 @@ async def test_sdk_client_oauth_through_nginx():
             assert {f["name"] for f in folders.structured_content["folders"]} >= {"INBOX", "Drafts", "Sent"}
 
             draft = await client.call_tool(
-                "save_draft", {"to": ["ann@example.org"], "subject": "Stack test", "body": "Written through nginx"}
+                "save_draft",
+                {"to": ["ann@example.org"], "subject": "Stack test Grüße", "body": "Written through nginx"},
             )
             assert not draft.is_error, draft.content
-            found = await client.call_tool("search_messages", {"folder": "Drafts", "subject": "Stack test"})
+            found = await client.call_tool("search_messages", {"folder": "Drafts", "subject": "Grüße"})
             assert found.structured_content["total"] >= 1
 
     assert "SDK stack test" in browser.login_page

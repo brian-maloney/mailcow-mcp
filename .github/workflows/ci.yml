@@ -10,11 +10,16 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.14 is what the Alpine image ships; its imaplib is stricter than older patch levels
+        python: ["3.12", "3.14"]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - name: Install
-        run: uv venv -p 3.12 && uv pip install -e ".[dev]"
+        run: uv venv -p ${{ matrix.python }} && uv pip install -e ".[dev]"
       - name: Lint
         run: .venv/bin/ruff check src tests && .venv/bin/ruff format --check src tests
       - name: Unit tests
@@ -24,8 +29,10 @@ jobs:
       - name: Integration tests
         run: MAILCOW_MCP_IT=1 .venv/bin/pytest -q tests/integration
       - name: Build image
+        if: matrix.python == '3.14'
         run: docker build -t mailcow-mcp:0.1.0 .
       - name: End-to-end through nginx
+        if: matrix.python == '3.14'
         run: |
           docker compose -f tests/integration/docker-compose.stack.yml -p mailcow-mcp-stack up -d --wait
           MAILCOW_MCP_STACK=http://localhost:18080 .venv/bin/pytest -q tests/integration/test_stack.py

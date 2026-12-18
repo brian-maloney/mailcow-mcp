@@ -4,7 +4,10 @@ from mailcow_mcp import message as m
 from mailcow_mcp.config import ConfigError, load_settings
 from mailcow_mcp.crypto import Credentials, SealError, lookup_key, new_token, seal, unseal
 from mailcow_mcp.imap import (
+    Folder,
+    Literal,
     MailError,
+    _LiteralFeeder,
     astring,
     decode_folder,
     encode_folder,
@@ -12,6 +15,7 @@ from mailcow_mcp.imap import (
     friendly_flags,
     parse_fetch,
     parse_list,
+    pick_special_folders,
     quote,
     uid_set,
 )
@@ -39,10 +43,22 @@ def test_modified_utf7_roundtrip(name, wire):
     assert decode_folder(wire) == name
 
 
+def test_literals_are_split_at_continuations():
+    feeder = _LiteralFeeder(("SORT", "(ARRIVAL)", "UTF-8", b"TEXT", astring("ä"), b"OR", b"TO", astring("ö"), b"ALL"))
+    assert feeder.head == ["SORT", "(ARRIVAL)", "UTF-8", b"TEXT", b"{2}"]
+    assert feeder.next_chunk(b"") == "ä".encode() + b" OR TO {2}"
+    assert feeder.next_chunk(b"") == "ö".encode() + b" ALL"
+    with pytest.raises(Exception, match="unexpected continuation"):
+        feeder.next_chunk(b"")
+    with pytest.raises(MailError):
+        _LiteralFeeder((astring("ä"), b"X\r\nY"))  # sent after a continuation, past imaplib's own check
+
+
 def test_quote_and_astring():
     assert quote('a "b" \\c') == '"a \\"b\\" \\\\c"'
     assert astring("plain") == b'"plain"'
-    assert astring("Grüße") == b"{7+}\r\nGr\xc3\xbc\xc3\x9fe"
+    lit = astring("Grüße")
+    assert isinstance(lit, Literal) and lit == "Grüße".encode()
     with pytest.raises(MailError):
         quote("a\r\nb")
     with pytest.raises(MailError):
@@ -218,3 +234,13 @@ def test_permissions_setting(monkeypatch):
     monkeypatch.setenv("MCP_READ_ONLY", "y")  # replaced setting must not be silently ignored
     with pytest.raises(ConfigError, match="replaced by MCP_PERMISSIONS"):
         load_settings("stdio")
+
+
+def test_special_folders_do_not_depend_on_list_order():
+    def folders(*names):
+        return [Folder(n, "/", [], special_use="trash") for n in names] + [Folder("Archiv", "/", [], "archive")]
+
+    for order in (("Papierkorb", "Trash", "Deleted Items"), ("Trash", "Deleted Items", "Papierkorb")):
+        assert pick_special_folders(folders(*order)) == {"trash": "Trash", "archive": "Archiv"}
+    assert pick_special_folders(folders("Papierkorb", "Deleted Items"))["trash"] == "Deleted Items"
+    assert pick_special_folders([Folder("Trash", "/", ["\\Noselect"], "trash")]) == {}

@@ -78,6 +78,14 @@ register with `MCP_REDIRECT_URI_ALLOWLIST`. Tools are checked against both the
 token's scopes and the current `MCP_PERMISSIONS`, so narrowing it takes effect
 for tokens issued earlier.
 
+Redirect URIs decide where authorization codes go, so they are parsed strictly
+(`redirects.py`): URIs with user info (`http://localhost:1@attacker.example/`),
+fragments, backslashes, whitespace or unusual host characters are refused
+outright, because browsers may read them differently from Python. Allowlist
+patterns compare scheme, host, port and path separately rather than as one
+glob. Registered clients are re-checked on every use, so tightening the
+allowlist also locks out clients registered before.
+
 ### Credential storage
 
 The server must replay the password to Dovecot and Postfix on later requests,

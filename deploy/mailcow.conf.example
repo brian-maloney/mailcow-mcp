@@ -19,8 +19,9 @@ MCP_SECRET=
 #   send    send and forward mail
 MCP_PERMISSIONS=read,modify,send
 
-# Optional comma-separated glob patterns that OAuth redirect URIs must match,
-# to allow only known MCP clients. Empty allows any client.
+# Optional comma-separated scheme://host[:port][/path] patterns that OAuth redirect URIs
+# must match, to allow only known MCP clients. Empty allows any client. Scheme and host
+# match exactly; port * allows any port; the path may use * wildcards.
 # Example: https://claude.ai/api/mcp/auth_callback,http://127.0.0.1:*,http://localhost:*
 MCP_REDIRECT_URI_ALLOWLIST=
 

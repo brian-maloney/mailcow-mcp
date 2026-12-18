@@ -89,7 +89,14 @@ async def test_list_folders(server):
 
 
 async def test_search(server):
-    append(simple("Grüße aus Köln", body="Schöne Grüße", date="Mon, 14 Dec 2026 10:00:00 +0100"))
+    append(
+        simple(
+            "Grüße aus Köln",
+            body="Schöne Grüße",
+            date="Mon, 14 Dec 2026 10:00:00 +0100",
+            extra="Cc: =?utf-8?q?J=C3=BCrgen_Gro=C3=9F?= <jg@example.com>\r\n",
+        )
+    )
     append(
         simple("Invoice 2026-17", sender="Billing <billing@shop.example>", date="Tue, 15 Dec 2026 10:00:00 +0100"),
         flags=["\\Seen", "\\Flagged"],
@@ -101,6 +108,10 @@ async def test_search(server):
         assert [m["subject"] for m in r["messages"]] == ["Invoice 2026-17", "Grüße aus Köln"]  # newest first
         assert (await call(client, "search_messages", text="Grüße"))["total"] == 1
         assert (await call(client, "search_messages", subject="köln"))["total"] == 1
+        # several literals in one command: the recipient goes to TO, CC and BCC
+        r = await call(client, "search_messages", recipient="Jürgen", subject="Köln", text="Schöne")
+        assert [m["subject"] for m in r["messages"]] == ["Grüße aus Köln"]
+        assert (await call(client, "search_messages", recipient="Jürgen", subject="Lunch"))["total"] == 0
         r = await call(client, "search_messages", sender="billing@shop")
         assert r["messages"][0]["flags"] == ["seen", "flagged"]
         assert (await call(client, "search_messages", unread_only=True))["messages"][0]["subject"] == "Grüße aus Köln"
@@ -180,6 +191,16 @@ async def test_organise(server):
             client, "delete_messages_permanently", folder="INBOX", uids=[uids[2]]
         )
         assert [m["subject"] for m in (await call(client, "search_messages"))["messages"]] == ["msg 2"]
+
+
+async def test_trash_is_mailcows_standard_folder_when_there_are_several(server):
+    uid = append(simple("old"))
+    async with Client(server) as client:
+        # mailcow gives these the \\Trash special use as well (as a German or Outlook client creates them)
+        for name in ("Papierkorb", "Deleted Items"):
+            await call(client, "create_folder", name=name)
+        r = await call(client, "delete_messages", folder="INBOX", uids=[uid])
+        assert r["trash_folder"] == "Trash"
 
 
 async def test_permanent_delete(mail_env, monkeypatch):

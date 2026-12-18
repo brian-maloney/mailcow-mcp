@@ -322,6 +322,43 @@ async def test_redirect_allowlist(env, monkeypatch):
             assert r.status_code == 201
 
 
+async def test_redirect_uri_with_user_info_is_refused(env, monkeypatch):
+    evil = "http://localhost:1@attacker.example/cb"
+    async with open_client() as c:  # no allowlist
+        r = await c.post("/mcp/register", json={"redirect_uris": [evil], "token_endpoint_auth_method": "none"})
+        assert r.status_code == 400
+    monkeypatch.setenv("MCP_REDIRECT_URI_ALLOWLIST", "http://127.0.0.1:*,http://localhost:*")
+    async with open_client() as c:
+        r = await c.post("/mcp/register", json={"redirect_uris": [evil], "token_endpoint_auth_method": "none"})
+        assert r.status_code == 400
+        assert (await register(c)) is not None  # http://127.0.0.1:33418/callback still fine
+    monkeypatch.setenv("MCP_REDIRECT_URI_ALLOWLIST", "http://user@localhost:*")
+    with pytest.raises(ValueError, match="user info"):
+        load_settings("http")
+
+
+async def test_clients_are_rechecked_when_the_allowlist_tightens(env, monkeypatch):
+    store = PersistentStore()
+    async with open_client(store) as c:
+        client_id = await register(c)  # registered while any redirect URI was allowed
+    monkeypatch.setenv("MCP_REDIRECT_URI_ALLOWLIST", "https://claude.ai/api/mcp/auth_callback")
+    async with open_client(store) as c:
+        verifier, challenge = pkce()
+        r = await c.get(
+            "/mcp/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": REDIRECT,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "state": "s",
+            },
+        )
+        assert r.status_code == 400  # unknown client, and no redirect to its URI
+        assert "location" not in r.headers
+
+
 async def test_store_holds_no_tokens_or_passwords(env):
     store = MemoryStore()
     async with open_client(store) as c:

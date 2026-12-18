@@ -88,14 +88,76 @@ def quote(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+# mailcow's own names (dovecot.folders.conf auto-creates these; SOGo uses them too)
+STANDARD_FOLDERS = {"sent": "Sent", "trash": "Trash", "drafts": "Drafts", "junk": "Junk", "archive": "Archive"}
+
+
+def pick_special_folders(folders: Iterable[Folder]) -> dict[str, str]:
+    """One folder per special use. mailcow marks many names (Trash, Papierkorb, Deleted Items, ...)
+    with the same special use; prefer mailcow's standard name, else the first name alphabetically,
+    so the choice never depends on LIST order."""
+    candidates: dict[str, list[str]] = {}
+    for f in folders:
+        if f.special_use and f.selectable:
+            candidates.setdefault(f.special_use, []).append(f.name)
+    chosen = {}
+    for role, names in candidates.items():
+        standard = STANDARD_FOLDERS.get(role, "")
+        chosen[role] = next((n for n in names if n.lower() == standard.lower()), min(names))
+    return chosen
+
+
+class Literal(bytes):
+    """A command argument sent as an IMAP literal (``{n}`` CRLF, then the bytes)."""
+
+
 def astring(value: str) -> bytes:
-    """A search/command string: quoted if ASCII, a LITERAL+ literal otherwise."""
+    """A search/command string: quoted if ASCII, a literal otherwise (quoted strings are 7-bit)."""
     if value.isascii():
         return quote(value).encode()
-    if "\r" in value or "\n" in value:
+    if any(ch in value for ch in "\r\n\0"):
         raise MailError("text must not contain line breaks")
-    data = value.encode("utf-8")
-    return b"{%d+}\r\n" % len(data) + data
+    return Literal(value.encode("utf-8"))
+
+
+_UNSAFE = re.compile(rb"[\r\n\0]")
+
+
+class _LiteralFeeder:
+    """Sends a command with literals through imaplib's continuation mechanism.
+
+    imaplib refuses CR/LF inside arguments, so the command is split at each literal: the
+    first line ends in ``{n}``, and after each continuation request (``+``) the next piece
+    (the literal's bytes, then the arguments up to the next ``{n}``) is sent. imaplib uses
+    the same mechanism for AUTHENTICATE; it needs a bound method, hence this class.
+    """
+
+    def __init__(self, args: tuple[object, ...]) -> None:
+        first = next(i for i, a in enumerate(args) if isinstance(a, Literal))
+        segments: list[list[bytes]] = [[]]
+        literals: list[bytes] = []
+        for arg in args[first:]:
+            if isinstance(arg, Literal):
+                literals.append(bytes(arg))
+                segments.append([])
+            elif arg is not None:  # imaplib skips None arguments too
+                segments[-1].append(arg.encode("ascii") if isinstance(arg, str) else bytes(arg))
+        # imaplib checks what it sends on the first line; the pieces sent later we check here
+        for piece in [*literals, *(b for seg in segments for b in seg)]:
+            if _UNSAFE.search(piece):
+                raise MailError("NUL, CR and LF are not allowed in IMAP commands")
+        # arguments before the first literal stay as they are (imaplib.uid() wants str command names)
+        self.head: list[object] = [*args[:first], b"{%d}" % len(literals[0])]
+        self._chunks: list[bytes] = []
+        for i, literal in enumerate(literals):
+            following = [b"{%d}" % len(literals[i + 1])] if i + 1 < len(literals) else []
+            self._chunks.append(b" ".join([literal, *segments[i + 1], *following]))
+        self._chunks.reverse()
+
+    def next_chunk(self, _continuation: bytes) -> bytes:
+        if not self._chunks:
+            raise imaplib.IMAP4.error("unexpected continuation request")
+        return self._chunks.pop()
 
 
 def folder_arg(name: str) -> str:
@@ -379,6 +441,10 @@ class ImapConnection:
         return data
 
     def _cmd(self, what: str, fn: Callable[..., tuple[str, list]], *args: object) -> list:
+        if any(isinstance(a, Literal) for a in args):
+            feeder = _LiteralFeeder(args)
+            args = tuple(feeder.head)
+            self._c().literal = feeder.next_chunk
         try:
             typ, data = fn(*args)
         except imaplib.IMAP4.abort as exc:
@@ -389,6 +455,10 @@ class ImapConnection:
         except OSError as exc:
             self.close()
             raise Unavailable(f"IMAP connection lost: {exc}") from exc
+        finally:
+            # never let a literal meant for this command attach itself to the next one
+            if self.conn is not None:
+                self.conn.literal = None
         return self._check(typ, data, what)
 
     def has(self, capability: str) -> bool:
@@ -412,7 +482,7 @@ class ImapConnection:
                     folder.messages = int(m.group(1))
                 if m := re.search(rb"UNSEEN (\d+)", raw):
                     folder.unseen = int(m.group(1))
-        self._special = {f.special_use: f.name for f in folders if f.special_use}
+        self._special = pick_special_folders(folders)
         return folders
 
     def special_folder(self, role: str) -> str | None:
@@ -423,8 +493,7 @@ class ImapConnection:
         if found:
             return found
         # Fall back to mailcow's default names when SPECIAL-USE is missing.
-        defaults = {"sent": "Sent", "trash": "Trash", "drafts": "Drafts", "junk": "Junk", "archive": "Archive"}
-        name = defaults.get(role)
+        name = STANDARD_FOLDERS.get(role)
         if name and any(f.lower() == name.lower() for f in self._special.values()):
             return name
         return name if name and self.folder_exists(name) else None
@@ -466,9 +535,7 @@ class ImapConnection:
         """UID SEARCH (or UID SORT when available). Criteria are pre-encoded atoms."""
         conn = self._c()
         crit = criteria or [b"ALL"]
-        charset = [] if all(c.isascii() and b"{" not in c for c in crit) else ["UTF-8"]
-        if charset and not (self.has("LITERAL+") or self.has("LITERAL-")):
-            raise MailError("the server does not support non-ASCII search terms")
+        charset = ["UTF-8"] if any(isinstance(c, Literal) for c in crit) else []
         if self.has("SORT"):
             # Sort ascending and reverse here: with REVERSE ARRIVAL, messages that arrived in
             # the same second keep ascending order (ties break by sequence number).

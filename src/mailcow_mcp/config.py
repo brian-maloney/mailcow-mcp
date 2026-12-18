@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .redirects import RedirectPattern
+
 # What MCP clients can be allowed to do. Each permission is an OAuth scope "mail.<name>";
 # users choose among the ones the server offers on the sign-in page.
 PERMISSIONS = ("read", "modify", "delete", "send")
@@ -74,6 +76,13 @@ def _permissions() -> frozenset[str]:
     return frozenset(raw) | {"read"}
 
 
+def _redirect_patterns() -> tuple[RedirectPattern, ...]:
+    try:
+        return tuple(RedirectPattern.parse(p) for p in _list("MCP_REDIRECT_URI_ALLOWLIST"))
+    except ValueError as exc:
+        raise ConfigError(f"MCP_REDIRECT_URI_ALLOWLIST: {exc}") from exc
+
+
 def _list(name: str) -> list[str]:
     return [item.strip() for item in _env(name).split(",") if item.strip()]
 
@@ -118,7 +127,7 @@ class Settings:
     permissions: frozenset[str] = frozenset(DEFAULT_PERMISSIONS)
     access_token_ttl: int = 3600
     refresh_token_ttl: int = 30 * 24 * 3600
-    redirect_uri_allowlist: tuple[str, ...] = ()
+    redirect_uri_allowlist: tuple[RedirectPattern, ...] = ()
     trusted_proxies: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = ()
     login_rate_limit: int = 10
     max_message_bytes: int = 50 * 1024 * 1024
@@ -223,7 +232,7 @@ def load_settings(transport: str | None = None) -> Settings:
         permissions=_permissions(),
         access_token_ttl=_int("MCP_ACCESS_TOKEN_TTL", 3600, 60),
         refresh_token_ttl=_int("MCP_REFRESH_TOKEN_TTL", 30 * 24 * 3600, 0),
-        redirect_uri_allowlist=tuple(_list("MCP_REDIRECT_URI_ALLOWLIST")),
+        redirect_uri_allowlist=_redirect_patterns(),
         trusted_proxies=tuple(proxies),
         login_rate_limit=_int("MCP_LOGIN_RATE_LIMIT", 10, 1),
         max_message_bytes=_int("MCP_MAX_MESSAGE_BYTES", 50 * 1024 * 1024, 1024),
