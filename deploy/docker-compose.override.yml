@@ -7,7 +7,7 @@
 services:
   mcp-mailcow:
     # Build from a checkout of mailcow-mcp, or use a published image.
-    image: ${MCP_IMAGE:-mailcow-mcp:0.1.0}
+    image: ${MCP_IMAGE:-mailcow-mcp:local}
     restart: always
     depends_on:
       - dovecot-mailcow

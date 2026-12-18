@@ -4,6 +4,10 @@
 # Set SKIP_MCP=y to keep the container idle.
 SKIP_MCP=n
 
+# Image to run: a release from ghcr.io/brian-maloney/mailcow-mcp (e.g. :0.2.0),
+# or leave empty to use a local build tagged mailcow-mcp:local.
+MCP_IMAGE=
+
 # Key for token storage: 32+ random characters. Generate with:
 #   LC_ALL=C </dev/urandom tr -dc A-Za-z0-9 | head -c 48
 # Changing it signs every MCP client out.

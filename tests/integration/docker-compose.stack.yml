@@ -1,7 +1,6 @@
 # A mailcow-shaped stack for end-to-end tests: the built image behind nginx
 # with deploy/site.mcp.custom, mailcow's Dovecot build, and Redis.
-#   docker build -t mailcow-mcp:0.1.0 .
-#   docker compose -f tests/integration/docker-compose.stack.yml -p mailcow-mcp-stack up -d
+#   docker compose -f tests/integration/docker-compose.stack.yml -p mailcow-mcp-stack up -d --build
 #   MAILCOW_MCP_STACK=http://localhost:18080 pytest tests/integration/test_stack.py
 services:
   nginx-mailcow:
@@ -13,7 +12,8 @@ services:
       - "127.0.0.1:18080:80"
 
   mcp-mailcow:
-    image: mailcow-mcp:0.1.0
+    image: mailcow-mcp:test
+    build: ../..
     environment:
       - MCP_PUBLIC_URL=http://localhost:18080/mcp
       - MCP_SECRET=stack-test-secret-0123456789abcdefghij

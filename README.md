@@ -50,10 +50,17 @@ destructive, open-world), so clients can ask before deleting or sending.
 
 This works with an unmodified mailcow-dockerized, through its supported extension points.
 
-1. Build the image (or use a published one and set `MCP_IMAGE`):
+1. Choose an image. Either use a published one (see [Container images](#container-images)) by
+   setting it in `mailcow.conf`:
 
    ```bash
-   docker build -t mailcow-mcp:0.1.0 /path/to/mailcow-mcp
+   echo "MCP_IMAGE=ghcr.io/brian-maloney/mailcow-mcp:main" >> mailcow.conf
+   ```
+
+   or build one locally, which the compose file uses when `MCP_IMAGE` is not set:
+
+   ```bash
+   docker build -t mailcow-mcp:local /path/to/mailcow-mcp
    ```
 
 2. In your mailcow directory:
@@ -124,6 +131,20 @@ without API keys, then adding the read-only key, and the read-write key only if 
 * **Which clients may connect.** By default any MCP client can register. To allow only known ones,
   set `MCP_REDIRECT_URI_ALLOWLIST`, e.g.
   `https://claude.ai/api/mcp/auth_callback,http://127.0.0.1:*,http://localhost:*`.
+
+### Container images
+
+CI publishes multi-arch images (amd64, arm64) to `ghcr.io/brian-maloney/mailcow-mcp`, after the
+tests pass:
+
+| Tag | Built from |
+|---|---|
+| `X.Y.Z`, `X.Y`, `X` (from 1.0), `latest` | release tag `vX.Y.Z` |
+| `X.Y.Z-rc.N` | pre-release tag `vX.Y.Z-rc.N` (does not move `latest` or `X.Y`) |
+| `main`, `<branch>` | the latest commit on that branch |
+| `sha-<commit>` | that commit |
+
+Use a release tag in production. Branch tags move with every push.
 
 ### Upstream integration
 
@@ -227,10 +248,22 @@ MAILCOW_MCP_IT=1 .venv/bin/pytest tests/integration
 End to end through nginx with the MCP SDK's OAuth client:
 
 ```bash
-docker build -t mailcow-mcp:0.1.0 .
-docker compose -f tests/integration/docker-compose.stack.yml -p mailcow-mcp-stack up -d
+docker compose -f tests/integration/docker-compose.stack.yml -p mailcow-mcp-stack up -d --build
 MAILCOW_MCP_STACK=http://localhost:18080 .venv/bin/pytest tests/integration/test_stack.py
 ```
+
+### Releasing
+
+The version lives only in `src/mailcow_mcp/__init__.py`. To release:
+
+1. Set `__version__` (e.g. `"0.2.0"`, or `"0.2.0-rc.1"` for a pre-release), commit, and push.
+2. Tag that commit `v` + the version, and push the tag:
+
+   ```bash
+   git tag -a v0.2.0 -m "mailcow-mcp 0.2.0" && git push origin v0.2.0
+   ```
+
+CI refuses to publish a tag that does not match `__version__`.
 
 ## Known limitations
 

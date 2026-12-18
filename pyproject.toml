@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mailcow-mcp"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Model Context Protocol server for mailcow: mailbox access over IMAP/SMTP with mailcow authentication"
 readme = "README.md"
 license = "GPL-3.0-only"
@@ -32,6 +32,10 @@ dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.6", "aiosmtpd>=1.4"]
 
 [project.scripts]
 mailcow-mcp = "mailcow_mcp.__main__:main"
+
+[tool.hatch.version]
+# the single source of the version; release tags must be "v" + this
+path = "src/mailcow_mcp/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mailcow_mcp"]
