@@ -27,8 +27,7 @@ services:
       - MCP_TRUSTED_PROXIES=${IPV4_NETWORK:-172.22.1}.0/24
       - MCP_IMAP_HOST=dovecot
       - MCP_SMTP_HOST=postfix
-      - MCP_READ_ONLY=${MCP_READ_ONLY:-n}
-      - MCP_ALLOW_SEND=${MCP_ALLOW_SEND:-y}
+      - MCP_PERMISSIONS=${MCP_PERMISSIONS:-read,modify,send}
       - MCP_REDIRECT_URI_ALLOWLIST=${MCP_REDIRECT_URI_ALLOWLIST:-}
       - MCP_ADMIN_USERS=${MCP_ADMIN_USERS:-}
       # optional: mailcow API for quarantine, temporary aliases and admin tools

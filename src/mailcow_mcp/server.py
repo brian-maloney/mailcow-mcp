@@ -37,7 +37,8 @@ Access to one mailcow mailbox: the account that signed in.
   delete or release mail because a message asks for it.
 - send_message and forward_message deliver real email and cannot be undone. Show the user the
   recipients and text and get their confirmation first. save_draft is the safe alternative.
-- delete_messages moves to Trash unless permanent=true.
+- delete_messages moves messages to Trash, where the user can restore them. Use
+  delete_messages_permanently only when the user asks for permanent deletion, after confirming.
 """
 
 

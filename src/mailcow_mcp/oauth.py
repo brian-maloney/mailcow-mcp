@@ -43,13 +43,17 @@ log = logging.getLogger(__name__)
 
 SCOPE_READ = "mail.read"
 SCOPE_MODIFY = "mail.modify"
+SCOPE_DELETE = "mail.delete"
 SCOPE_SEND = "mail.send"
-ALL_SCOPES = [SCOPE_READ, SCOPE_MODIFY, SCOPE_SEND]
+ALL_SCOPES = [SCOPE_READ, SCOPE_MODIFY, SCOPE_DELETE, SCOPE_SEND]
 SCOPE_LABELS = {
     SCOPE_READ: "Read your folders and messages",
-    SCOPE_MODIFY: "Move, flag and delete messages, create folders and drafts",
+    SCOPE_MODIFY: "Move and flag messages, move them to Trash, create folders and save drafts",
+    SCOPE_DELETE: "Delete messages for good, including from Trash (cannot be undone)",
     SCOPE_SEND: "Send email as you",
 }
+# Ticked on the sign-in page unless the user unticks them; the others must be ticked to be granted.
+SCOPES_CHECKED_BY_DEFAULT = {SCOPE_MODIFY, SCOPE_SEND}
 
 REQUEST_TTL = 600
 CODE_TTL = 300
@@ -121,10 +125,7 @@ class MailcowOAuthProvider:
         unknown = [s for s in scopes if s not in ALL_SCOPES]
         if unknown:
             raise AuthorizeError("invalid_scope", f"unknown scope: {' '.join(unknown)}")
-        if self.settings.read_only:
-            scopes = [s for s in scopes if s == SCOPE_READ]
-        elif not self.settings.allow_send:
-            scopes = [s for s in scopes if s != SCOPE_SEND]
+        scopes = [s for s in ALL_SCOPES if s in scopes and s in self.settings.scopes]
         if not scopes:
             raise AuthorizeError("invalid_scope", "none of the requested scopes is enabled on this server")
         request_id = secrets.token_urlsafe(24)
@@ -427,8 +428,9 @@ class MailcowOAuthProvider:
             if scope == SCOPE_READ:
                 scope_rows.append(f'<li><input type="checkbox" checked disabled> {label}</li>')
             else:
+                checked = " checked" if scope in SCOPES_CHECKED_BY_DEFAULT else ""
                 scope_rows.append(
-                    f'<li><label><input type="checkbox" name="scope_{scope}" checked> {label}</label></li>'
+                    f'<li><label><input type="checkbox" name="scope_{scope}"{checked}> {label}</label></li>'
                 )
         body = _LOGIN_HTML.format(
             client=html.escape(client),

@@ -13,6 +13,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
+# What MCP clients can be allowed to do. Each permission is an OAuth scope "mail.<name>";
+# users choose among the ones the server offers on the sign-in page.
+PERMISSIONS = ("read", "modify", "delete", "send")
+DEFAULT_PERMISSIONS = ("read", "modify", "send")
+
 
 class ConfigError(ValueError):
     """Raised when the configuration is incomplete or inconsistent."""
@@ -57,6 +62,18 @@ def _int(name: str, default: int, minimum: int = 0) -> int:
     return value
 
 
+def _permissions() -> frozenset[str]:
+    for old in ("MCP_READ_ONLY", "MCP_ALLOW_SEND"):
+        if _env(old):
+            # Refuse rather than ignore: an ignored MCP_READ_ONLY=y would silently allow writes.
+            raise ConfigError(f"{old} was replaced by MCP_PERMISSIONS (e.g. MCP_PERMISSIONS=read,modify,send)")
+    raw = [p.lower() for p in _list("MCP_PERMISSIONS")] or list(DEFAULT_PERMISSIONS)
+    unknown = sorted(set(raw) - set(PERMISSIONS))
+    if unknown:
+        raise ConfigError(f"MCP_PERMISSIONS: unknown {', '.join(unknown)}; choose from {', '.join(PERMISSIONS)}")
+    return frozenset(raw) | {"read"}
+
+
 def _list(name: str) -> list[str]:
     return [item.strip() for item in _env(name).split(",") if item.strip()]
 
@@ -98,8 +115,7 @@ class Settings:
     api_tls_verify: bool = False
     admin_users: frozenset[str] = frozenset()
 
-    read_only: bool = False
-    allow_send: bool = True
+    permissions: frozenset[str] = frozenset(DEFAULT_PERMISSIONS)
     access_token_ttl: int = 3600
     refresh_token_ttl: int = 30 * 24 * 3600
     redirect_uri_allowlist: tuple[str, ...] = ()
@@ -117,8 +133,13 @@ class Settings:
         return bool(self.api_url and (self.api_key or self.api_key_read_only))
 
     @property
+    def scopes(self) -> frozenset[str]:
+        """OAuth scopes this server grants at most."""
+        return frozenset(f"mail.{p}" for p in self.permissions)
+
+    @property
     def api_writable(self) -> bool:
-        return bool(self.api_url and self.api_key) and not self.read_only
+        return bool(self.api_url and self.api_key) and "modify" in self.permissions
 
     @property
     def read_key(self) -> str:
@@ -199,8 +220,7 @@ def load_settings(transport: str | None = None) -> Settings:
         api_key_read_only=_secret("MAILCOW_API_KEY_READ_ONLY"),
         api_tls_verify=_bool("MAILCOW_API_TLS_VERIFY", stdio),
         admin_users=frozenset(u.lower() for u in _list("MCP_ADMIN_USERS")),
-        read_only=_bool("MCP_READ_ONLY", False),
-        allow_send=_bool("MCP_ALLOW_SEND", True),
+        permissions=_permissions(),
         access_token_ttl=_int("MCP_ACCESS_TOKEN_TTL", 3600, 60),
         refresh_token_ttl=_int("MCP_REFRESH_TOKEN_TTL", 30 * 24 * 3600, 0),
         redirect_uri_allowlist=tuple(_list("MCP_REDIRECT_URI_ALLOWLIST")),

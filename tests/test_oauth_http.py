@@ -73,7 +73,7 @@ async def register(client):
     return r.json()["client_id"]
 
 
-async def start_login(client, client_id, challenge, scope=None):
+async def start_login(client, client_id, challenge, scope=None, pages=None):
     params = {
         "response_type": "code",
         "client_id": client_id,
@@ -94,6 +94,8 @@ async def start_login(client, client_id, challenge, scope=None):
     assert "Test &lt;Client&gt;" in page.text  # escaped
     assert "127.0.0.1:33418" in page.text
     assert page.headers["x-frame-options"] == "DENY"
+    if pages is not None:
+        pages.append(page.text)
     request_id = parse_qs(urlsplit(login_url).query)["request"][0]
     return request_id
 
@@ -103,10 +105,10 @@ async def submit(client, request_id, password, **extra):
     return await client.post("/mcp/login", data=form)
 
 
-async def full_login(client, scopes=("mail.modify", "mail.send")):
+async def full_login(client, scopes=("mail.modify", "mail.send"), pages=None):
     client_id = await register(client)
     verifier, challenge = pkce()
-    request_id = await start_login(client, client_id, challenge)
+    request_id = await start_login(client, client_id, challenge, pages=pages)
     r = await submit(client, request_id, GOOD.password, **{f"scope_{s}": "on" for s in scopes})
     assert r.status_code == 302, r.text
     query = parse_qs(urlsplit(r.headers["location"]).query)
@@ -183,7 +185,7 @@ async def test_discovery(env):
         assert meta["authorization_endpoint"] == PUBLIC + "/authorize"
         assert meta["token_endpoint"] == PUBLIC + "/token"
         assert meta["registration_endpoint"] == PUBLIC + "/register"
-        assert set(meta["scopes_supported"]) == {"mail.read", "mail.modify", "mail.send"}
+        assert set(meta["scopes_supported"]) == {"mail.read", "mail.modify", "mail.delete", "mail.send"}
         assert "S256" in meta["code_challenge_methods_supported"]
         # also reachable when the proxy strips the prefix
         assert (await client.get("/.well-known/oauth-authorization-server")).status_code == 200
@@ -224,8 +226,9 @@ async def test_full_flow_scopes_refresh_and_revoke(env):
         assert {"list_folders", "move_messages", "delete_messages"} <= names
         assert "send_message" not in names  # scope not granted
         assert "get_account" not in names  # no mailcow API configured
+        assert "delete_messages_permanently" not in names  # not offered by default
         delete = next(t for t in listed["result"]["tools"] if t["name"] == "delete_messages")
-        assert delete["annotations"]["destructiveHint"] is True
+        assert delete["annotations"]["destructiveHint"] is False  # only moves to Trash
 
         called = rpc_body(
             await mcp(
@@ -327,3 +330,58 @@ async def test_store_holds_no_tokens_or_passwords(env):
     assert GOOD.password not in dump
     assert tokens["access_token"] not in dump
     assert tokens["refresh_token"] not in dump
+
+
+class PersistentStore(MemoryStore):
+    async def close(self) -> None:
+        pass
+
+
+def tool_names(response):
+    return {t["name"] for t in rpc_body(response)["result"]["tools"]}
+
+
+async def test_delete_permission_is_opt_in(env, monkeypatch):
+    # Not offered by default: even a user who ticks it does not get it.
+    async with open_client() as client:
+        pages = []
+        _, tokens, _, _ = await full_login(client, scopes=("mail.modify", "mail.delete"), pages=pages)
+        assert "scope_mail.delete" not in pages[0]
+        assert tokens["scope"].split() == ["mail.read", "mail.modify"]
+
+    monkeypatch.setenv("MCP_PERMISSIONS", "read,modify,delete,send")
+    store = PersistentStore()  # like Redis, keeps tokens across the restart below
+    async with open_client(store) as client:
+        # Offered, but unticked on the sign-in page; the defaults the user leaves alone do not include it.
+        pages = []
+        _, tokens, _, _ = await full_login(client, pages=pages)
+        assert re.search(r'name="scope_mail\.delete">', pages[0])
+        assert re.search(r'name="scope_mail\.modify" checked>', pages[0])
+        assert "mail.delete" not in tokens["scope"].split()
+
+        _, tokens, _, _ = await full_login(client, scopes=("mail.modify", "mail.delete"))
+        assert tokens["scope"].split() == ["mail.read", "mail.modify", "mail.delete"]
+        access = tokens["access_token"]
+        session = await open_session(client, access)
+        assert "delete_messages_permanently" in tool_names(
+            await mcp(client, access, "tools/list", session=session, rid=2)
+        )
+
+    # Narrowing MCP_PERMISSIONS applies to tokens issued before.
+    monkeypatch.setenv("MCP_PERMISSIONS", "read,modify")
+    async with open_client(store) as client:
+        session = await open_session(client, access)
+        names = tool_names(await mcp(client, access, "tools/list", session=session, rid=2))
+        assert "move_messages" in names and "delete_messages_permanently" not in names
+        called = rpc_body(
+            await mcp(
+                client,
+                access,
+                "tools/call",
+                {"name": "delete_messages_permanently", "arguments": {"folder": "INBOX", "uids": [1]}},
+                session=session,
+                rid=3,
+            )
+        )
+        assert called["result"]["isError"] is True
+        assert "not available" in called["result"]["content"][0]["text"]

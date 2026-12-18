@@ -14,7 +14,8 @@ if allowed, send.
 * **Standard MCP OAuth.** OAuth 2.1 with PKCE, dynamic client registration and discovery, so
   clients like Claude connect with just the URL `https://mail.example.com/mcp`.
 * **User-chosen permissions.** The consent page lets the user allow reading only, or also
-  changes (move, flag, delete, drafts), or also sending.
+  changes (move, flag, Trash, drafts), sending, and, only if ticked, permanent deletion.
+  Without that, anything the assistant deletes can be restored from Trash.
 * **mailcow extras** (optional, with an API key): quarantine, temporary aliases, account details,
   and read-only admin tools (status, domains, mailboxes, queue, logs, netfilter bans).
 
@@ -31,9 +32,10 @@ See [DESIGN.md](DESIGN.md) for the architecture and security model.
 | `get_thread` | read | The conversation a message belongs to, including your replies in Sent |
 | `move_messages` | modify | Move to another folder |
 | `set_flags` | modify | Read/unread, flagged, answered, keywords (tags) |
-| `delete_messages` | modify | Move to Trash, or delete for good |
+| `delete_messages` | modify | Move to Trash |
+| `delete_messages_permanently` | delete | Delete for good, including from Trash |
 | `create_folder` | modify | Create (and subscribe to) a folder |
-| `save_draft` | modify | Save a draft, optionally as a reply, optionally replacing an older draft |
+| `save_draft` | modify | Save a draft, optionally as a reply, optionally replacing an older draft (moved to Trash) |
 | `send_message` | send | Send, reply or reply-all; copy saved to Sent, original marked answered |
 | `forward_message` | send | Forward inline with attachments |
 | `get_account` | read + API | Quota, protocol access, last logins, aliases |
@@ -155,8 +157,7 @@ All settings are environment variables. In the add-on and upstream setups they c
 | `MCP_SMTP_HOST` / `_PORT` / `_SECURITY` | `postfix` / `587` / `starttls` | stdio: IMAP host / `465` / `tls` |
 | `MCP_TLS_VERIFY` | `n` in the stack, `y` in stdio | Verify IMAP/SMTP certificates (inside the stack the internal names do not match the certificate, as for SOGo) |
 | `MCP_TLS_SERVER_NAME` | | Name to verify certificates against |
-| `MCP_READ_ONLY` | `n` | Offer only reading tools |
-| `MCP_ALLOW_SEND` | `y` | Offer sending and forwarding |
+| `MCP_PERMISSIONS` | `read,modify,send` | What users may grant: `read`, `modify`, `delete`, `send` (see below) |
 | `MCP_REDIRECT_URI_ALLOWLIST` | | Comma-separated globs; only clients with matching redirect URIs may register |
 | `MCP_ADMIN_USERS` | | Mailboxes that get the admin tools |
 | `MAILCOW_API_URL` | `https://nginx-mailcow:${HTTPS_PORT}` when a key is set | mailcow API base URL |
@@ -167,6 +168,22 @@ All settings are environment variables. In the add-on and upstream setups they c
 | `MCP_MAX_MESSAGE_BYTES` / `MCP_MAX_ATTACHMENT_BYTES` | 50 MiB / 10 MiB | Size limits for reading |
 | `MAILCOW_USERNAME` / `MAILCOW_PASSWORD` (`_FILE`) | | stdio mode credentials |
 | `SKIP_MCP` | `n` | `y` keeps the container idle |
+
+### Permissions
+
+Each permission is an OAuth scope (`mail.<name>`). `MCP_PERMISSIONS` decides which ones the
+server offers; each user then chooses on the sign-in page.
+
+| Permission | Allows | Sign-in page |
+|---|---|---|
+| `read` | Search and read mail, account details | always granted |
+| `modify` | Move, flag, move to Trash, create folders, save drafts, release quarantine, temporary aliases | ticked |
+| `delete` | Delete mail for good, including emptying it from Trash | unticked |
+| `send` | Send, reply and forward | ticked |
+
+IMAP deletion cannot be undone, so it is a permission of its own and is not offered by default.
+Add it with `MCP_PERMISSIONS=read,modify,delete,send`. Removing a permission also takes effect
+for apps that were already connected.
 
 ## Development
 

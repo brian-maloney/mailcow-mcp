@@ -514,16 +514,21 @@ class ImapConnection:
         if self.has("MOVE"):
             self._cmd("MOVE", conn.uid, "MOVE", uset, folder_arg(destination))
             return
+        self._require_uidplus("move messages")
         self._cmd("COPY", conn.uid, "COPY", uset, folder_arg(destination))
-        self.store([int(u) for u in uset.split(",")], "+", [r"\Deleted"])
-        self.expunge(uset)
+        self.expunge_uids([int(u) for u in uset.split(",")])
 
-    def expunge(self, uset: str) -> None:
-        conn = self._c()
-        if self.has("UIDPLUS"):
-            self._cmd("EXPUNGE", conn.uid, "EXPUNGE", uset)
-        else:
-            self._cmd("EXPUNGE", conn.expunge)
+    def expunge_uids(self, uids: Iterable[int]) -> None:
+        """Delete exactly these messages for good (flag \\Deleted, then UID EXPUNGE)."""
+        uids = list(uids)
+        self._require_uidplus("delete messages")
+        self.store(uids, "+", [r"\Deleted"])
+        self._cmd("EXPUNGE", self._c().uid, "EXPUNGE", uid_set(uids))
+
+    def _require_uidplus(self, what: str) -> None:
+        # A plain EXPUNGE would also remove messages other clients flagged \Deleted.
+        if not self.has("UIDPLUS"):
+            raise MailError(f"cannot {what}: the IMAP server lacks UIDPLUS, needed to expunge only the chosen messages")
 
     def append(self, folder: str, message: bytes, flags: list[str]) -> int | None:
         conn = self._c()

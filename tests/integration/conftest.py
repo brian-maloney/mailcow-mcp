@@ -50,8 +50,7 @@ def reset_mailbox(creds: Credentials = ALICE) -> None:
             conn.select(f.name, readonly=False)
             uids = conn.search([b"ALL"])
             if uids:
-                conn.store(uids, "+", ["\\Deleted"])
-                conn.expunge(",".join(map(str, uids)))
+                conn.expunge_uids(uids)
         assert conn.conn is not None
         conn.conn.unselect()
         for f in sorted(folders, key=lambda f: -len(f.name)):

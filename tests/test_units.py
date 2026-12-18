@@ -1,6 +1,7 @@
 import pytest
 
 from mailcow_mcp import message as m
+from mailcow_mcp.config import ConfigError, load_settings
 from mailcow_mcp.crypto import Credentials, SealError, lookup_key, new_token, seal, unseal
 from mailcow_mcp.imap import (
     MailError,
@@ -200,3 +201,20 @@ async def test_memory_store():
     await store.put("expired", {"a": 1}, 1)
     store._data["expired"] = (0.0, store._data["expired"][1])
     assert await store.get("expired") is None
+
+
+def test_permissions_setting(monkeypatch):
+    monkeypatch.setenv("MCP_IMAP_HOST", "mail.example.com")
+    monkeypatch.setenv("MAILCOW_USERNAME", "a@example.com")
+    monkeypatch.setenv("MAILCOW_PASSWORD", "pw")
+    assert load_settings("stdio").scopes == {"mail.read", "mail.modify", "mail.send"}
+    monkeypatch.setenv("MCP_PERMISSIONS", "Send, delete")
+    assert load_settings("stdio").permissions == {"read", "send", "delete"}
+    assert not load_settings("stdio").api_writable
+    monkeypatch.setenv("MCP_PERMISSIONS", "read,erase")
+    with pytest.raises(ConfigError, match="unknown erase"):
+        load_settings("stdio")
+    monkeypatch.setenv("MCP_PERMISSIONS", "read")
+    monkeypatch.setenv("MCP_READ_ONLY", "y")  # replaced setting must not be silently ignored
+    with pytest.raises(ConfigError, match="replaced by MCP_PERMISSIONS"):
+        load_settings("stdio")

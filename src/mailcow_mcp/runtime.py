@@ -14,7 +14,7 @@ from .config import Settings
 from .crypto import Credentials
 from .imap import AuthenticationFailed, ImapConnection, ImapPool, MailError, Unavailable
 from .mailcow_api import MailcowApi
-from .oauth import ALL_SCOPES, SCOPE_READ, MailcowAccessToken, MailcowOAuthProvider
+from .oauth import SCOPE_READ, MailcowAccessToken, MailcowOAuthProvider
 from .smtp import Submitter
 
 log = logging.getLogger(__name__)
@@ -41,7 +41,6 @@ class Requirement:
     api: bool = False
     api_write: bool = False
     admin: bool = False
-    writes: bool = False
 
 
 @dataclass
@@ -64,12 +63,7 @@ class Runtime:
                 return None
             return User(creds, frozenset(token.scopes), token.grant)
         if self.settings.transport == "stdio":
-            scopes = {s for s in ALL_SCOPES}
-            if self.settings.read_only:
-                scopes = {SCOPE_READ}
-            elif not self.settings.allow_send:
-                scopes.discard("mail.send")
-            return User(Credentials(self.settings.username, self.settings.password), frozenset(scopes))
+            return User(Credentials(self.settings.username, self.settings.password), self.settings.scopes)
         return None
 
     def user(self) -> User:
@@ -82,9 +76,7 @@ class Runtime:
         req = self.requirements.get(name)
         if req is None:
             return True
-        if user is None or req.scope not in user.scopes:
-            return False
-        if req.writes and self.settings.read_only:
+        if user is None or not self.has_scope(user, req.scope):
             return False
         if req.api and self.api is None:
             return False
@@ -92,13 +84,17 @@ class Runtime:
             return False
         return not (req.admin and not self.settings.is_admin(user.username))
 
+    def has_scope(self, user: User, scope: str) -> bool:
+        """Granted to this app, and still enabled on the server (it may have been turned off since)."""
+        return scope in user.scopes and scope in self.settings.scopes
+
     def check(self, name: str) -> None:
         user = self.current_user()
         if user is None:
             raise ToolError("not signed in")
         if not self.allowed(name, user):
             req = self.requirements.get(name, Requirement())
-            if req.scope not in user.scopes:
+            if req.scope in self.settings.scopes and req.scope not in user.scopes:
                 raise ToolError(
                     f"this app was not given the {req.scope!r} permission; reconnect it and allow that permission"
                 )

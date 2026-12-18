@@ -9,10 +9,15 @@ SKIP_MCP=n
 # Changing it signs every MCP client out.
 MCP_SECRET=
 
-# y: only reading tools; n: also move, flag, delete, drafts (and sending, see below)
-MCP_READ_ONLY=n
-# n: never offer the send and forward tools
-MCP_ALLOW_SEND=y
+# What MCP clients may be allowed to do, comma-separated. Users choose among these
+# on the sign-in page; read is always included.
+#   read    search and read mail
+#   modify  move and flag mail, move it to Trash, create folders, save drafts,
+#           release quarantine, manage temporary aliases
+#   delete  delete mail for good, including from Trash (off by default; the sign-in
+#           page leaves it unticked even when offered)
+#   send    send and forward mail
+MCP_PERMISSIONS=read,modify,send
 
 # Optional comma-separated glob patterns that OAuth redirect URIs must match,
 # to allow only known MCP clients. Empty allows any client.

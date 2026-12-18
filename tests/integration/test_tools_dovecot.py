@@ -166,16 +166,44 @@ async def test_organise(server):
             client, "set_flags", folder="INBOX", uids=[uids[1]], add=["deleted"]
         )
 
-        r = await call(client, "delete_messages", folder="INBOX", uids=[uids[1]])
-        assert r["moved_to"] == "Trash"
+        # With the default permissions deleting only ever moves to Trash.
+        r = await call(client, "delete_messages", folder="INBOX", uids=[uids[1], 4242])
+        assert r == {"moved_to_trash": 1, "trash_folder": "Trash", "not_found": [4242]}
         trash = await call(client, "search_messages", folder="Trash")
-        assert trash["total"] == 1
-        r = await call(client, "delete_messages", folder="Trash", uids=[trash["messages"][0]["uid"]])
-        assert r["permanently"] is True
+        assert [m["subject"] for m in trash["messages"]] == ["msg 1"]
+        assert "already in Trash" in await call_error(
+            client, "delete_messages", folder="Trash", uids=[trash["messages"][0]["uid"]]
+        )
+        assert (await call(client, "search_messages", folder="Trash"))["total"] == 1
+        assert "delete_messages_permanently" not in {t.name for t in (await client.list_tools()).tools}
+        assert "not available" in await call_error(
+            client, "delete_messages_permanently", folder="INBOX", uids=[uids[2]]
+        )
+        assert [m["subject"] for m in (await call(client, "search_messages"))["messages"]] == ["msg 2"]
+
+
+async def test_permanent_delete(mail_env, monkeypatch):
+    monkeypatch.setenv("MCP_PERMISSIONS", "read,modify,delete")
+    keep = append(simple("keep"))
+    gone = append(simple("gone"))
+    # flagged \Deleted by another mail client but not expunged: must survive our expunge
+    other = append(simple("flagged elsewhere"), flags=["\\Deleted"])
+    srv, _ = build(load_settings("stdio"))
+    async with Client(srv) as client:
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+        assert tools["delete_messages_permanently"].annotations.destructive_hint is True
+        assert tools["delete_messages"].annotations.destructive_hint is False
+
+        r = await call(client, "delete_messages_permanently", folder="INBOX", uids=[gone, 4242])
+        assert r == {"deleted_permanently": 1, "not_found": [4242]}
+        inbox = await call(client, "search_messages", folder="INBOX")
+        assert {m["uid"] for m in inbox["messages"]} == {keep, other}
+
+        await call(client, "delete_messages", folder="INBOX", uids=[keep])
+        trash = await call(client, "search_messages", folder="Trash")
+        r = await call(client, "delete_messages_permanently", folder="Trash", uids=[trash["messages"][0]["uid"]])
+        assert r["deleted_permanently"] == 1
         assert (await call(client, "search_messages", folder="Trash"))["total"] == 0
-        r = await call(client, "delete_messages", folder="INBOX", uids=[uids[2]], permanent=True)
-        assert r["permanently"] is True
-        assert (await call(client, "search_messages"))["total"] == 0
 
 
 async def test_thread(server):
@@ -275,20 +303,25 @@ async def test_drafts(server):
         second = await call(
             client, "save_draft", to=["bob@example.com"], subject="Draft", body="v2", replace_draft_uid=first["uid"]
         )
-        assert second["replaced_old_draft"] is True
+        assert second["replaced_old_draft"] is True and second["old_draft_moved_to"] == "Trash"
         drafts = await call(client, "search_messages", folder="Drafts")
         assert drafts["total"] == 1 and "draft" in drafts["messages"][0]["flags"]
+        # the old draft can still be recovered
+        assert (await call(client, "search_messages", folder="Trash"))["total"] == 1
         body = await call(client, "get_message", folder="Drafts", uid=second["uid"])
         assert body["body"] == "v2"
 
 
-async def test_read_only_mode_hides_write_tools(mail_env, monkeypatch):
-    monkeypatch.setenv("MCP_READ_ONLY", "y")
+async def test_read_only_permissions_hide_write_tools(mail_env, monkeypatch):
+    monkeypatch.setenv("MCP_PERMISSIONS", "read")
+    uid = append(simple("stays"))
     srv, _ = build(load_settings("stdio"))
     async with Client(srv) as client:
         names = {t.name for t in (await client.list_tools()).tools}
         assert names == {"list_folders", "search_messages", "get_message", "get_thread", "get_attachment"}
-        assert "not available" in await call_error(client, "delete_messages", folder="INBOX", uids=[1]) or True
+        assert "not available" in await call_error(client, "delete_messages", folder="INBOX", uids=[uid])
+        assert "mail.modify" in await call_error(client, "get_message", folder="INBOX", uid=uid, mark_read=True)
+        assert (await call(client, "search_messages"))["total"] == 1
 
 
 async def test_wrong_password(mail_env, monkeypatch):

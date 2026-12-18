@@ -59,11 +59,24 @@ the admin allows it):
 4. On success the server issues an authorization code, then an access token
    (1 h) and a rotating refresh token (30 d).
 
-The consent page offers three scopes, and the user can untick the last two:
-`mail.read` (always), `mail.modify` (move, flag, delete, folders, drafts) and
-`mail.send`. Admins can cap them server-wide with `MCP_READ_ONLY` and
-`MCP_ALLOW_SEND`, and restrict which clients may register with
-`MCP_REDIRECT_URI_ALLOWLIST`.
+Permissions are OAuth scopes, and the consent page lets the user choose:
+
+| Scope | Allows | On the consent page |
+|---|---|---|
+| `mail.read` | searching and reading | always granted |
+| `mail.modify` | moving, flagging, moving to Trash, folders, drafts, quarantine release, temporary aliases | ticked |
+| `mail.delete` | deleting for good, including from Trash | unticked |
+| `mail.send` | sending and forwarding | ticked |
+
+IMAP deletion (`\Deleted` + `EXPUNGE`) is final, so it is kept apart from
+`mail.modify`: with `mail.modify` alone nothing is ever expunged, and
+everything an assistant removes can be restored from Trash.
+
+Admins set which scopes the server offers with `MCP_PERMISSIONS` (default
+`read,modify,send`, so permanent deletion is off), and which clients may
+register with `MCP_REDIRECT_URI_ALLOWLIST`. Tools are checked against both the
+token's scopes and the current `MCP_PERMISSIONS`, so narrowing it takes effect
+for tokens issued earlier.
 
 ### Credential storage
 
@@ -103,7 +116,8 @@ token, never from tool arguments.
 | Group | Tools | Needs |
 |---|---|---|
 | Mail (read) | `list_folders`, `search_messages`, `get_message`, `get_attachment`, `get_thread` | IMAP |
-| Mail (write) | `move_messages`, `set_flags`, `delete_messages`, `create_folder`, `save_draft` | IMAP |
+| Mail (write) | `move_messages`, `set_flags`, `delete_messages` (to Trash), `create_folder`, `save_draft` | IMAP |
+| Permanent deletion | `delete_messages_permanently` | IMAP, `mail.delete` |
 | Sending | `send_message` (new, reply, reply-all), `forward_message` | SMTP + IMAP (copy to Sent) |
 | mailcow account | `get_account`, `list_quarantine`, `release_quarantine`, `list_spam_aliases`, `create_spam_alias`, `delete_spam_alias` | API key |
 | Admin (read-only) | `admin_status`, `admin_list_domains`, `admin_list_mailboxes`, `admin_list_aliases`, `admin_mail_queue`, `admin_logs`, `admin_quarantine`, `admin_netfilter_bans` | read-only API key and `MCP_ADMIN_USERS` |
@@ -112,7 +126,11 @@ Design rules:
 
 * Tool annotations mark read-only, destructive and open-world tools so that
   clients can ask before deleting or sending.
-* `delete_messages` moves to Trash unless `permanent=true`.
+* `delete_messages` only moves to Trash and refuses messages already there.
+  `save_draft` with `replace_draft_uid` moves the old draft to Trash too.
+* Expunging always uses `UID EXPUNGE` on the chosen messages. Without UIDPLUS
+  the server refuses, because a plain `EXPUNGE` would also remove messages
+  another client had flagged `\Deleted`.
 * Sending goes through Postfix submission with the user's own SASL login, so
   sender-login checks, rate limits, footers and DKIM apply as for any client.
   The message is then appended to the user's Sent folder, as SOGo does.

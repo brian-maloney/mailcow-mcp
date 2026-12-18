@@ -37,7 +37,7 @@ def _goto(row: dict[str, Any]) -> list[str]:
 
 def register(server: MCPServer, rt: Runtime) -> None:
     read = Requirement(scope=SCOPE_READ, api=True)
-    write = Requirement(scope=SCOPE_MODIFY, api=True, api_write=True, writes=True)
+    write = Requirement(scope=SCOPE_MODIFY, api=True, api_write=True)
 
     async def _quarantine(user: User) -> list[dict[str, Any]]:
         api = rt.require_api()

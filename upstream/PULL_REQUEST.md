@@ -36,9 +36,12 @@ How it fits mailcow:
 * OAuth 2.1 (PKCE, dynamic client registration, RFC 9728/8414 discovery) is
   served by the container itself, as MCP clients require. mailcow's OAuth2
   server only issues `profile` tokens, so it cannot grant mailbox access.
-* Users choose what the assistant may do on the consent page (read; modify;
-  send). Admins can limit it with `MCP_READ_ONLY` and `MCP_ALLOW_SEND`, and
-  restrict which clients may connect with `MCP_REDIRECT_URI_ALLOWLIST`.
+* Users choose what the assistant may do on the consent page: read; modify
+  (move, flag, move to Trash, drafts); delete for good; send. Admins choose
+  which of these are offered with `MCP_PERMISSIONS` (default
+  `read,modify,send`: permanent deletion is off, so anything an assistant
+  deletes stays in Trash), and which clients may connect with
+  `MCP_REDIRECT_URI_ALLOWLIST`.
 * Optional, with an API key: quarantine (list/release own items), temporary
   aliases, and read-only admin tools (status, domains, mailboxes, queue,
   logs, netfilter) for mailboxes listed in `MCP_ADMIN_USERS`.
