@@ -8,7 +8,9 @@ name: CI
 # Tags also get a GitHub release, with their entry in CHANGELOG.md as the notes.
 on:
   push:
-    branches: ["**"]
+    # Dependabot's branches are tested through their pull requests; a push would publish an image
+    # with dependencies nobody has reviewed
+    branches: ["**", "!dependabot/**"]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
