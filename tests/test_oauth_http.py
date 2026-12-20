@@ -192,7 +192,8 @@ async def test_unauthenticated_mcp_is_challenged(env):
         assert "/.well-known/oauth-protected-resource/mcp" in r.headers["www-authenticate"]
 
 
-async def test_full_flow_scopes_refresh_and_revoke(env):
+async def test_full_flow_scopes_refresh_and_revoke(env, caplog):
+    caplog.set_level("INFO", logger="mailcow_mcp.audit")
     async with open_client() as client:
         client_id, tokens, _, _ = await full_login(client, scopes=("mail.modify",))
         assert tokens["token_type"].lower() == "bearer"
@@ -221,6 +222,11 @@ async def test_full_flow_scopes_refresh_and_revoke(env):
         )
         assert called["result"]["isError"] is True
         assert "mail.send" in called["result"]["content"][0]["text"]
+        (line,) = [r.getMessage() for r in caplog.records if r.name == "mailcow_mcp.audit"]
+        entry = json.loads(line)
+        assert (entry["user"], entry["client"]) == (GOOD.username, client_id)
+        assert (entry["tool"], entry["result"]) == ("send_message", "denied")
+        assert len(entry["grant"]) == 8 and access not in line and "example.org" not in line
 
         # refresh rotates both tokens
         r = await client.post(

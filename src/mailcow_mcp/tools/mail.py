@@ -1,22 +1,25 @@
 """Mailbox tools: folders, search, reading, organising, drafts and sending."""
 
 import base64
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Annotated, Any
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import BlobResourceContents, EmbeddedResource, ImageContent, TextContent
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from .. import message as m
 from ..imap import ImapConnection, MailError, astring, flag_arg, friendly_flags, uid_set
 from ..oauth import SCOPE_DELETE, SCOPE_MODIFY, SCOPE_READ, SCOPE_SEND
-from ..runtime import Requirement, Runtime
+from ..runtime import Identities, Requirement, Runtime
 from . import add
 
 MAX_UIDS = 500
 MAX_RECIPIENTS = 100
+MAX_ATTACHMENTS = 20
+MAX_TEXT_FILE_CHARS = 200_000
 SUMMARY_ITEMS = (
     "(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE MESSAGE-ID CONTENT-TYPE)])"
 )
@@ -36,6 +39,49 @@ Folder = Annotated[str, Field(description="Folder name as returned by list_folde
 Uid = Annotated[int, Field(description="Message UID within the folder", gt=0)]
 Uids = Annotated[list[int], Field(description="Message UIDs within the folder", min_length=1, max_length=MAX_UIDS)]
 Addresses = Annotated[list[str], Field(description='Addresses, e.g. ["Ann <ann@example.com>", "bob@example.org"]')]
+
+
+class AttachmentRef(BaseModel):
+    folder: Folder
+    uid: Uid
+    index: Annotated[int, Field(ge=1, description="Attachment index from get_message")]
+
+
+class TextFile(BaseModel):
+    filename: Annotated[str, Field(min_length=1, max_length=200, description="e.g. summary.csv or notes.md")]
+    content: Annotated[str, Field(max_length=MAX_TEXT_FILE_CHARS, description="The file's text")]
+
+
+HtmlBody = Annotated[
+    str | None, Field(description="Optional HTML alternative to body; give body too, with the same text")
+]
+ReplyAll = Annotated[bool, Field(description="When replying, also address the other original recipients")]
+Quote = Annotated[bool, Field(description="When replying, quote the original below the body")]
+ReplyFrom = Annotated[
+    str | None,
+    Field(
+        description="From address: your mailbox address or an alias you may send as. "
+        "Replies default to the address the original was sent to"
+    ),
+]
+FromName = Annotated[str | None, Field(description="Display name for From")]
+AttachRefs = Annotated[
+    list[AttachmentRef],
+    Field(max_length=MAX_ATTACHMENTS, description="Attach files that are attachments of messages in this mailbox"),
+]
+AttachTexts = Annotated[
+    list[TextFile], Field(max_length=MAX_ATTACHMENTS, description="Attach text files with the given content")
+]
+
+
+@dataclass
+class Original:
+    """The message being replied to or forwarded."""
+
+    folder: str
+    uid: int
+    msg: m.EmailMessage
+    in_sent: bool
 
 
 # --- helpers that run inside the IMAP worker thread ------------------------------
@@ -148,6 +194,78 @@ def _or_tree(terms: list[list[bytes]]) -> list[bytes]:
     if len(terms) == 1:
         return terms[0]
     return [b"OR", *terms[0], *_or_tree(terms[1:])]
+
+
+# --- replies ----------------------------------------------------------------------
+
+
+def _bare(value: str) -> str:
+    return m.getaddresses([value])[0][1].lower()
+
+
+def _is_mine(original: Original, own: frozenset[str] | set[str]) -> bool:
+    """Whether the user wrote the original. A Reply-To elsewhere means they did not really: website
+    contact forms, for example, send from the owner's own address."""
+    if original.in_sent:
+        return True
+    reply_to = [_bare(a) for a in m.addresses(original.msg, "Reply-To")]
+    return any(_bare(a) in own for a in m.addresses(original.msg, "From")) and all(a in own for a in reply_to)
+
+
+def _reply_recipients(
+    original: Original, own: frozenset[str] | set[str], reply_all: bool
+) -> tuple[list[str], list[str]]:
+    msg = original.msg
+    if _is_mine(original, own):
+        # following up on one's own message: write to the people it went to
+        everyone = m.addresses(msg, "To")
+        to = [a for a in everyone if _bare(a) not in own] or everyone
+        others = m.addresses(msg, "Cc")
+    else:
+        to = m.addresses(msg, "Reply-To") or m.addresses(msg, "From")
+        others = m.addresses(msg, "To") + m.addresses(msg, "Cc")
+    cc: list[str] = []
+    if reply_all:
+        seen = {_bare(a) for a in to}
+        for value in others:
+            addr = _bare(value)
+            if addr not in own and addr not in seen:
+                seen.add(addr)
+                cc.append(value)
+    return to, cc
+
+
+def _reply_sender(original: Original, ids: Identities) -> tuple[str, str | None]:
+    """The address to reply from: the one the original was sent to (or, for the user's own message,
+    from). If replying would reveal the main address to someone who wrote to another one, also
+    returns an explanation."""
+    msg = original.msg
+    if _is_mine(original, ids.all):
+        for value in m.addresses(msg, "From"):
+            if _bare(value) in ids.sendable or not ids.complete:
+                return _bare(value), None
+        return ids.main, None
+    received = [_bare(a) for a in m.addresses(msg, "To") + m.addresses(msg, "Cc")]
+    if ids.main in received:
+        return ids.main, None
+    for addr in received:
+        if addr in ids.sendable:
+            return addr, None
+    for addr in received:
+        if addr in ids.receive_only:
+            return ids.main, (
+                f"the original was sent to {addr}, which mailcow does not let this mailbox send from. A reply would "
+                f"come from {ids.main} and reveal that address. If the user agrees, set from_address to {ids.main}."
+            )
+    if not ids.complete:
+        domain = ids.main.rpartition("@")[2]
+        for addr in received:
+            if addr.rpartition("@")[2] == domain:
+                return ids.main, (
+                    f"the original was sent to {addr}, not to {ids.main}, and this server cannot look up aliases. "
+                    f"Set from_address to {addr} if it is the user's alias, or to {ids.main} to reply from there."
+                )
+    return ids.main, None
 
 
 def register(server: MCPServer, rt: Runtime) -> None:
@@ -468,13 +586,19 @@ def register(server: MCPServer, rt: Runtime) -> None:
 
     # --- composing ----------------------------------------------------------------
 
-    async def _original(user: Any, folder: str | None, uid: int | None) -> m.EmailMessage | None:
+    sending_drafts: set[tuple[str, int]] = set()
+
+    async def _original(user: Any, folder: str | None, uid: int | None) -> Original | None:
         if folder is None and uid is None:
             return None
         if folder is None or uid is None:
             raise ToolError("give both the folder and the UID of the original message")
-        raw, _ = await rt.mail(user, lambda c: _fetch_raw(c, folder, uid, settings.max_message_bytes))
-        return m.parse(raw)
+
+        def run(conn: ImapConnection) -> Original:
+            raw, _ = _fetch_raw(conn, folder, uid, settings.max_message_bytes)
+            return Original(folder, uid, m.parse(raw), in_sent=folder == conn.special_folder("sent"))
+
+        return await rt.mail(user, run)
 
     async def _sender(user: Any, from_address: str | None, from_name: str | None) -> m.Address:
         address = from_address or user.username
@@ -486,18 +610,85 @@ def register(server: MCPServer, rt: Runtime) -> None:
             display_name=m.clean_header(name or "", "from_name"), username=parsed[0].username, domain=parsed[0].domain
         )
 
-    def _reply_recipients(original: m.EmailMessage, user: Any, reply_all: bool) -> tuple[list[str], list[str]]:
-        to = m.addresses(original, "Reply-To") or m.addresses(original, "From")
-        cc: list[str] = []
-        if reply_all:
-            me = user.username
-            seen = {a.lower() for _, a in m.getaddresses(to)}
-            for value in m.addresses(original, "To") + m.addresses(original, "Cc"):
-                addr = m.getaddresses([value])[0][1].lower()
-                if addr and addr != me and addr not in seen:
-                    seen.add(addr)
-                    cc.append(value)
-        return to, cc
+    async def _attachments(
+        user: Any, from_messages: list[AttachmentRef], text_files: list[TextFile]
+    ) -> list[m.Attachment]:
+        def run(conn: ImapConnection) -> list[m.Attachment]:
+            found: list[m.Attachment] = []
+            parts: dict[tuple[str, int], list[m.AttachmentPart]] = {}
+            total = 0
+            for ref in from_messages:
+                key = (ref.folder, ref.uid)
+                if key not in parts:
+                    raw, _ = _fetch_raw(conn, ref.folder, ref.uid, settings.max_message_bytes)
+                    parts[key] = m.attachments(m.parse(raw))
+                if ref.index > len(parts[key]):
+                    raise MailError(
+                        f"message {ref.uid} in {ref.folder!r} has {len(parts[key])} attachment(s); "
+                        f"there is no index {ref.index}"
+                    )
+                att = parts[key][ref.index - 1].copy()
+                if len(att.data) > settings.max_attachment_bytes:
+                    raise MailError(
+                        f"{att.filename} is {len(att.data)} bytes, larger than this server's limit of "
+                        f"{settings.max_attachment_bytes}"
+                    )
+                total += len(att.data)
+                if total > settings.max_message_bytes:
+                    raise MailError(f"the attachments exceed this server's limit of {settings.max_message_bytes} bytes")
+                found.append(att)
+            return found
+
+        files = await rt.mail(user, run) if from_messages else []
+        return files + [m.text_attachment(f.filename, f.content) for f in text_files]
+
+    async def _compose(
+        user: Any,
+        original: Original | None,
+        *,
+        to: list[str],
+        cc: list[str],
+        bcc: list[str],
+        subject: str | None,
+        body: str,
+        html_body: str | None,
+        reply_all: bool,
+        quote_original: bool,
+        from_address: str | None,
+        from_name: str | None,
+        attachments: list[m.Attachment],
+    ) -> tuple[m.EmailMessage, str | None]:
+        """The message, and a reason why its sender needs the user's decision, if there is one."""
+        in_reply_to = references = doubt = None
+        text = body
+        if original is not None:
+            ids = await rt.identities(user)
+            own = ids.all | {a.lower() for _, a in m.getaddresses([from_address or ""])}
+            default_to, default_cc = _reply_recipients(original, own, reply_all)
+            to = to or default_to
+            cc = cc or default_cc
+            if from_address is None:
+                from_address, doubt = _reply_sender(original, ids)
+            in_reply_to, references = m.reference_chain(original.msg)
+            subject = subject or m.reply_subject(m.header(original.msg, "Subject"))
+            if quote_original:
+                quoted, _ = m.body_text(original.msg)
+                text = f"{body}\n\n{m.quote_text(original.msg, quoted)}"
+                if html_body:
+                    html_body = m.quote_html(original.msg, quoted, html_body)
+        msg = m.compose(
+            sender=await _sender(user, from_address, from_name),
+            to=m.parse_recipients(to, "to"),
+            cc=m.parse_recipients(cc, "cc"),
+            bcc=m.parse_recipients(bcc, "bcc"),
+            subject=subject or "",
+            text=text,
+            html=html_body,
+            in_reply_to=in_reply_to,
+            references=references,
+            attachments=attachments,
+        )
+        return msg, doubt
 
     async def _append(user: Any, role: str, raw: bytes, flags: list[str]) -> tuple[str | None, int | None]:
         def run(conn: ImapConnection) -> tuple[str | None, int | None]:
@@ -509,58 +700,92 @@ def register(server: MCPServer, rt: Runtime) -> None:
         return await rt.mail(user, run)
 
     async def save_draft(
-        subject: str,
-        body: Annotated[str, Field(description="Plain-text body")],
+        subject: Annotated[
+            str | None, Field(description="Subject; for replies defaults to Re: <original subject>")
+        ] = None,
+        body: Annotated[str, Field(description="Plain-text body")] = "",
         to: Addresses = [],  # noqa: B006
         cc: Addresses = [],  # noqa: B006
         bcc: Addresses = [],  # noqa: B006
-        html_body: Annotated[str | None, Field(description="Optional HTML alternative")] = None,
+        html_body: HtmlBody = None,
         reply_to_folder: Annotated[str | None, Field(description="Folder of the message this replies to")] = None,
         reply_to_uid: Annotated[int | None, Field(description="UID of the message this replies to")] = None,
+        reply_all: ReplyAll = False,
+        quote_original: Quote = True,
+        from_address: ReplyFrom = None,
+        from_name: FromName = None,
+        attach_from_messages: AttachRefs = [],  # noqa: B006
+        attach_text_files: AttachTexts = [],  # noqa: B006
         replace_draft_uid: Annotated[
             int | None,
             Field(description="UID of an older draft (in Drafts) to replace; it is moved to Trash"),
         ] = None,
     ) -> dict[str, Any]:
-        """Save a message to the Drafts folder without sending it, so you can review and send it
-        from your mail client."""
+        """Save a message to the Drafts folder without sending it. For a reply give reply_to_folder and
+        reply_to_uid; recipients, sender and subject then default as in send_message. Show the user the
+        result; they can send it from their mail client, or ask you to send it with send_draft."""
         user = rt.user()
         original = await _original(user, reply_to_folder, reply_to_uid)
-        in_reply_to, references = m.reference_chain(original) if original else (None, None)
-        msg = m.compose(
-            sender=await _sender(user, None, None),
-            to=m.parse_recipients(to, "to"),
-            cc=m.parse_recipients(cc, "cc"),
-            bcc=m.parse_recipients(bcc, "bcc"),
+        msg, doubt = await _compose(
+            user,
+            original,
+            to=to,
+            cc=cc,
+            bcc=bcc,
             subject=subject,
-            text=body,
-            html=html_body,
-            in_reply_to=in_reply_to,
-            references=references,
+            body=body,
+            html_body=html_body,
+            reply_all=reply_all,
+            quote_original=quote_original,
+            from_address=from_address,
+            from_name=from_name,
+            attachments=await _attachments(user, attach_from_messages, attach_text_files),
         )
         folder, uid = await _append(user, "drafts", bytes(msg), [r"\Draft", r"\Seen"])
         if folder is None:
             raise ToolError("this mailbox has no Drafts folder")
-        result: dict[str, Any] = {"saved": True, "folder": folder, "uid": uid}
+        env = m.envelope(msg)
+        result: dict[str, Any] = {
+            "saved": True,
+            "folder": folder,
+            "uid": uid,
+            "from": env["from"],
+            "to": env["to"],
+            "cc": env["cc"],
+            "bcc": m.addresses(msg, "Bcc"),
+            "subject": env["subject"],
+            "attachments": [a.describe() for a in m.attachments(msg)],
+        }
+        if doubt:
+            result["warning"] = doubt
         if replace_draft_uid:
             # Superseded drafts go to Trash like any other deletion with the modify permission,
             # so a wrong UID never loses mail for good.
-            def drop(conn: ImapConnection) -> dict[str, Any]:
-                trash = conn.special_folder("trash")
-                conn.select(folder, readonly=False)
-                if not _existing(conn, [replace_draft_uid]):
-                    return {"replaced_old_draft": False, "warning": f"no draft with UID {replace_draft_uid}"}
-                if trash is None:
-                    return {"replaced_old_draft": False, "warning": "no Trash folder; the old draft was kept"}
-                conn.move([replace_draft_uid], trash)
-                return {"replaced_old_draft": True, "old_draft_moved_to": trash}
-
-            result |= await rt.mail(user, drop)
+            trash, problem = await _trash_draft(user, folder, replace_draft_uid)
+            result["replaced_old_draft"] = problem is None
+            if problem is None:
+                result["old_draft_moved_to"] = trash
+            else:
+                result["warning"] = " ".join(filter(None, (doubt, problem)))
         return result
 
+    async def _trash_draft(user: Any, folder: str, uid: int) -> tuple[str | None, str | None]:
+        """Move a draft to Trash: the Trash folder, or the reason it was not moved."""
+
+        def run(conn: ImapConnection) -> tuple[str | None, str | None]:
+            trash = conn.special_folder("trash")
+            conn.select(folder, readonly=False)
+            if not _existing(conn, [uid]):
+                return None, f"no draft with UID {uid}"
+            if trash is None:
+                return None, "no Trash folder; the old draft was kept"
+            conn.move([uid], trash)
+            return trash, None
+
+        return await rt.mail(user, run)
+
     async def _deliver(user: Any, msg: m.EmailMessage, original_ref: tuple[str, int] | None) -> dict[str, Any]:
-        rcpts = [a.addr_spec for h in ("To", "Cc", "Bcc") for a in (msg[h].addresses if msg[h] else ())]
-        rcpts = list(dict.fromkeys(rcpts))
+        rcpts = m.recipients(msg)
         if not rcpts:
             raise ToolError("no recipients")
         if len(rcpts) > MAX_RECIPIENTS:
@@ -569,10 +794,13 @@ def register(server: MCPServer, rt: Runtime) -> None:
         result: dict[str, Any] = {
             "sent": True,
             "message_id": msg["Message-ID"],
+            "from": m.addresses(msg, "From"),
             "accepted": [r for r in rcpts if r not in refused],
         }
         if refused:
             result["refused"] = {r: f"{code} {text.decode(errors='replace')}" for r, (code, text) in refused.items()}
+        if files := [a.filename for a in m.attachments(msg)]:
+            result["attachments"] = files
         warnings = []
         try:
             folder, _ = await _append(user, "sent", bytes(msg), [r"\Seen"])
@@ -603,49 +831,103 @@ def register(server: MCPServer, rt: Runtime) -> None:
         to: Addresses = [],  # noqa: B006
         cc: Addresses = [],  # noqa: B006
         bcc: Addresses = [],  # noqa: B006
-        html_body: Annotated[str | None, Field(description="Optional HTML alternative")] = None,
+        html_body: HtmlBody = None,
         reply_to_folder: Annotated[str | None, Field(description="Folder of the message to reply to")] = None,
         reply_to_uid: Annotated[int | None, Field(description="UID of the message to reply to")] = None,
-        reply_all: Annotated[
-            bool, Field(description="When replying, also send to the other original recipients")
-        ] = False,
-        quote_original: Annotated[bool, Field(description="When replying, quote the original below the body")] = True,
-        from_address: Annotated[
-            str | None, Field(description="Send as this address (must be an alias you may send as)")
-        ] = None,
-        from_name: Annotated[str | None, Field(description="Display name for From")] = None,
+        reply_all: ReplyAll = False,
+        quote_original: Quote = True,
+        from_address: ReplyFrom = None,
+        from_name: FromName = None,
+        attach_from_messages: AttachRefs = [],  # noqa: B006
+        attach_text_files: AttachTexts = [],  # noqa: B006
     ) -> dict[str, Any]:
         """Send an email as the signed-in mailbox, or reply to a message (give reply_to_folder and
-        reply_to_uid; recipients and subject then default to the original's). A copy is saved to Sent.
-        Sending cannot be undone: confirm recipients and content with the user first."""
+        reply_to_uid; recipients and subject then default to the original's, and the reply comes from
+        the address the original was sent to). A copy is saved to Sent.
+        Sending cannot be undone: confirm recipients, content and attachments with the user first."""
         user = rt.user()
         original = await _original(user, reply_to_folder, reply_to_uid)
-        in_reply_to = references = None
-        text = body
-        if original is not None:
-            in_reply_to, references = m.reference_chain(original)
-            default_to, default_cc = _reply_recipients(original, user, reply_all)
-            to = to or default_to
-            cc = cc or default_cc
-            subject = subject or m.reply_subject(m.header(original, "Subject"))
-            if quote_original:
-                quoted, _ = m.body_text(original)
-                text = f"{body}\n\n{m.quote_text(original, quoted)}"
-        if not subject:
+        if not subject and original is None:
             raise ToolError("a subject is required")
-        msg = m.compose(
-            sender=await _sender(user, from_address, from_name),
-            to=m.parse_recipients(to, "to"),
-            cc=m.parse_recipients(cc, "cc"),
-            bcc=m.parse_recipients(bcc, "bcc"),
+        msg, doubt = await _compose(
+            user,
+            original,
+            to=to,
+            cc=cc,
+            bcc=bcc,
             subject=subject,
-            text=text,
-            html=html_body,
-            in_reply_to=in_reply_to,
-            references=references,
+            body=body,
+            html_body=html_body,
+            reply_all=reply_all,
+            quote_original=quote_original,
+            from_address=from_address,
+            from_name=from_name,
+            attachments=await _attachments(user, attach_from_messages, attach_text_files),
         )
-        ref = (reply_to_folder, reply_to_uid) if original is not None else None
-        return await _deliver(user, msg, ref)  # type: ignore[arg-type]
+        if doubt:  # a draft can still be corrected, a sent message cannot
+            raise ToolError(f"not sent: {doubt}")
+        return await _deliver(user, msg, (original.folder, original.uid) if original else None)
+
+    async def send_draft(
+        draft_uid: Annotated[int, Field(description="UID of the draft in the Drafts folder", gt=0)],
+    ) -> dict[str, Any]:
+        """Send a message from the Drafts folder exactly as it is saved there, with its attachments.
+        A copy is saved to Sent and the draft is moved to Trash. A draft that is edited gets a new UID,
+        so an old UID never sends changed text. Sending cannot be undone: show the user the draft's
+        sender, recipients, text and attachments and get their confirmation first."""
+        user = rt.user()
+        key = (user.username, draft_uid)
+        if key in sending_drafts:
+            raise ToolError("this draft is already being sent")
+        sending_drafts.add(key)
+        try:
+
+            def load(conn: ImapConnection) -> tuple[str, bytes]:
+                drafts = conn.special_folder("drafts")
+                if drafts is None:
+                    raise MailError("this mailbox has no Drafts folder")
+                conn.select(drafts)
+                if not _existing(conn, [draft_uid]):
+                    raise MailError(
+                        f"there is no draft with UID {draft_uid}: it was sent, edited (which gives it a new UID) "
+                        "or deleted. Look in Drafts and Sent, and check with the user before sending another one"
+                    )
+                return drafts, _fetch_raw(conn, drafts, draft_uid, settings.max_message_bytes)[0]
+
+            folder, raw = await rt.mail(user, load)
+            msg = m.finish_draft(raw)
+            if not m.header(msg, "From"):
+                del msg["From"]
+                msg["From"] = await _sender(user, None, None)
+            reply_to = m.header(msg, "In-Reply-To").split()[:1]
+
+            def find_original(conn: ImapConnection) -> tuple[str, int] | None:
+                for f in conn.list_folders():
+                    if not f.selectable or f.special_use in ("trash", "junk", "drafts"):
+                        continue
+                    try:
+                        conn.select(f.name)
+                    except MailError:
+                        continue
+                    if uids := conn.search([b"HEADER", b"Message-ID", astring(reply_to[0])]):
+                        return f.name, uids[0]
+                return None
+
+            original = await rt.mail(user, find_original) if reply_to else None
+            result = await _deliver(user, msg, original)
+            try:
+                trash, problem = await _trash_draft(user, folder, draft_uid)
+            except ToolError as exc:
+                trash, problem = None, str(exc)
+            if problem is None:
+                result["draft_moved_to"] = trash
+            else:
+                result.setdefault("warnings", []).append(
+                    f"the message was sent, but its draft is still in {folder}; do not send it again: {problem}"
+                )
+            return result
+        finally:
+            sending_drafts.discard(key)
 
     async def forward_message(
         folder: Folder,
@@ -664,18 +946,15 @@ def register(server: MCPServer, rt: Runtime) -> None:
         user = rt.user()
         original = await _original(user, folder, uid)
         assert original is not None
-        text, _ = m.body_text(original)
-        files = []
-        if include_attachments:
-            files = [m.Attachment(a.filename, a.content_type, a.payload()) for a in m.attachments(original)]
+        text, _ = m.body_text(original.msg)
         msg = m.compose(
             sender=await _sender(user, from_address, None),
             to=m.parse_recipients(to, "to"),
             cc=m.parse_recipients(cc, "cc"),
             bcc=m.parse_recipients(bcc, "bcc"),
-            subject=m.forward_subject(m.header(original, "Subject")),
-            text=(comment + "\n\n" if comment else "") + m.forward_block(original, text),
-            attachments=files,
+            subject=m.forward_subject(m.header(original.msg, "Subject")),
+            text=(comment + "\n\n" if comment else "") + m.forward_block(original.msg, text),
+            attachments=[a.copy() for a in m.attachments(original.msg)] if include_attachments else [],
         )
         return await _deliver(user, msg, None)
 
@@ -703,4 +982,5 @@ def register(server: MCPServer, rt: Runtime) -> None:
     add(server, rt, create_folder, title="Create folder", req=modify, read_only=False, idempotent=True)
     add(server, rt, save_draft, title="Save draft", req=modify, read_only=False)
     add(server, rt, send_message, title="Send email", req=send, read_only=False, open_world=True)
+    add(server, rt, send_draft, title="Send draft", req=send, read_only=False, open_world=True)
     add(server, rt, forward_message, title="Forward email", req=send, read_only=False, open_world=True)

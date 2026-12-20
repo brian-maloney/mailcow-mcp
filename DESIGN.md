@@ -165,7 +165,7 @@ token, never from tool arguments.
 | Mail (read) | `list_folders`, `search_messages`, `get_message`, `get_attachment`, `get_thread` | IMAP |
 | Mail (write) | `move_messages`, `set_flags`, `delete_messages` (to Trash), `create_folder`, `save_draft` | IMAP |
 | Permanent deletion | `delete_messages_permanently` | IMAP, `mail.delete` |
-| Sending | `send_message` (new, reply, reply-all), `forward_message` | SMTP + IMAP (copy to Sent) |
+| Sending | `send_message` (new, reply, reply-all), `send_draft`, `forward_message` | SMTP + IMAP (copy to Sent) |
 | mailcow account | `get_account`, `list_quarantine`, `release_quarantine`, `list_spam_aliases`, `create_spam_alias`, `delete_spam_alias` | API key |
 | Admin (read-only) | `admin_status`, `admin_list_domains`, `admin_list_mailboxes`, `admin_list_aliases`, `admin_mail_queue`, `admin_logs`, `admin_quarantine`, `admin_netfilter_bans` | read-only API key and `MCP_ADMIN_USERS` |
 
@@ -181,6 +181,22 @@ Design rules:
 * Sending goes through Postfix submission with the user's own SASL login, so
   sender-login checks, rate limits, footers and DKIM apply as for any client.
   The message is then appended to the user's Sent folder, as SOGo does.
+* Replies come from the address the original was sent to, and never go to the user's own
+  addresses. Aliases come from the mailcow API (`goto`, and `sender_allowed`, the field Postfix's
+  sender check uses). When replying would reveal the main address to someone who wrote to another
+  one, or might because aliases cannot be looked up, `send_message` refuses until `from_address`
+  is given; `save_draft` only warns, because a draft can still be corrected.
+* `send_draft` sends the stored message, not arguments repeated by the model, so what the user
+  reviewed is what goes out: IMAP messages never change under their UID, and an edited draft gets a
+  new one. Only the date and draft-only headers differ. `Sender` and `Resent-*` are removed, so
+  Postfix's sender check applies to the visible From address. The draft moves to Trash only after
+  Postfix accepted it, so a failed one can be sent again and a retry after success finds no draft.
+  If that move fails, the result says not to send it again.
+* Quotes in HTML replies contain the original's text, escaped, never its HTML.
+* Attachments are named by message and index, so files do not pass through the model.
+* Every tool call is written to the audit log (`audit.py`) from a fixed list of fields (identity,
+  tool, outcome, folders, UIDs, counts), so no subject, body, search term or address can get in by
+  accident. It matters most for quarantine release, which mailcow itself only sees as the API key.
 * Message content is untrusted third-party data. Server instructions say so,
   and HTML bodies are turned into plain text rather than passed through.
 * Tools are hidden from users who cannot call them: API tools when no key is

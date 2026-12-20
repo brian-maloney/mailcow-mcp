@@ -543,7 +543,13 @@ class MailcowOAuthProvider:
             },
             CODE_TTL,
         )
-        log.info("authorized client %s for %s (%s)", pending["client_id"], username, " ".join(scopes))
+        log.info(
+            "authorized client %s %r for %s (%s)",
+            pending["client_id"],
+            pending["client_name"],  # chosen by the client; repr keeps it on one line
+            username,
+            " ".join(scopes),
+        )
         response = RedirectResponse(
             construct_redirect_uri(pending["redirect_uri"], code=code, state=pending["state"]),
             status_code=302,

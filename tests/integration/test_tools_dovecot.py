@@ -352,6 +352,50 @@ async def test_drafts(server):
         assert body["body"] == "v2"
 
 
+async def test_send_reply_draft_with_attachments(server, mail_env):
+    sink = mail_env
+    original = append(simple("Question", msgid="<q@example.com>"))
+    report = append(with_attachments())
+    async with Client(server) as client:
+        draft = await call(
+            client,
+            "save_draft",
+            reply_to_folder="INBOX",
+            reply_to_uid=original,
+            body="Here you go: Größe",
+            html_body="<p>Here you go</p>",
+            attach_from_messages=[{"folder": "INBOX", "uid": report, "index": 3}],
+            attach_text_files=[{"filename": "notes.txt", "content": "Köln"}],
+        )
+        assert draft["to"] == ["Bob <bob@example.com>"] and draft["subject"] == "Re: Question"
+        sent = await call(client, "send_draft", draft_uid=draft["uid"])
+        assert sent["saved_to"] == "Sent" and sent["draft_moved_to"] == "Trash" and "warnings" not in sent
+        received = message_from_bytes(sink.messages[-1].data, policy=default_policy)
+        assert sink.messages[-1].rcpt_tos == ["bob@example.com"]
+        assert received["In-Reply-To"] == "<q@example.com>"
+        assert "Größe" in received.get_body(("plain",)).get_content()
+        assert "Hello" in received.get_body(("html",)).get_content()  # the quote
+        pdf, notes = received.iter_attachments()
+        assert pdf.get_content().startswith(b"%PDF") and notes.get_content() == "Köln"
+        assert (await call(client, "search_messages", folder="Drafts"))["total"] == 0
+        flags = (await call(client, "search_messages", subject="Question"))["messages"][0]["flags"]
+        assert "answered" in flags
+        assert "no draft with UID" in await call_error(client, "send_draft", draft_uid=draft["uid"])
+    assert len(sink.messages) == 1
+
+
+async def test_follow_up_on_a_sent_message(server, mail_env):
+    uid = append(
+        simple("Offer", sender="Alice <alice@example.com>").replace(
+            b"To: Alice <alice@example.com>", b'To: "Doe, Jane" <jane@example.org>'
+        ),
+        folder="Sent",
+    )
+    async with Client(server) as client:
+        await call(client, "send_message", reply_to_folder="Sent", reply_to_uid=uid, body="Any news?")
+    assert mail_env.messages[-1].rcpt_tos == ["jane@example.org"]
+
+
 async def test_read_only_permissions_hide_write_tools(make_server, monkeypatch):
     monkeypatch.setenv("MCP_PERMISSIONS", "read")
     uid = append(simple("stays"))

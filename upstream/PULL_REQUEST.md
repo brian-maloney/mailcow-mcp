@@ -66,6 +66,8 @@ How it fits mailcow:
   whole grant.
 * Every tool acts on the mailbox from the token; API-backed tools check that
   items belong to it (same rule as the `user` role).
+* Every tool call is logged (user, client, tool, result, folders and UIDs; no subjects, bodies or
+  recipients).
 * The consent page names the client and its redirect host, sets
   `frame-ancestors 'none'`, and uses a CSRF cookie.
 
@@ -82,7 +84,7 @@ build workflow and its build override.
 
 ### What did you tested?
 
-* 79 automated tests in the mailcow-mcp repository, on Python 3.12 and 3.14 (the
+* 132 automated tests in the mailcow-mcp repository, on Python 3.12 and 3.14 (the
   image's version): unit tests; redirect URI checks; the OAuth flow
   and HTTP transport; every mail tool against `ghcr.io/mailcow/dovecot:2.3.21.1-6`
   with mailcow's `dovecot.folders.conf`; tokens in Redis 7.4; the API tools
