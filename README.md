@@ -61,18 +61,9 @@ files (`attach_text_files`). `MCP_MAX_ATTACHMENT_BYTES` limits each file taken f
 
 This works with an unmodified mailcow-dockerized, through its supported extension points.
 
-1. Choose an image. Either use a published one (see [Container images](#container-images)) by
-   setting it in `mailcow.conf`:
-
-   ```bash
-   echo "MCP_IMAGE=ghcr.io/brian-maloney/mailcow-mcp:main" >> mailcow.conf
-   ```
-
-   or build one locally, which the compose file uses when `MCP_IMAGE` is not set:
-
-   ```bash
-   docker build -t mailcow-mcp:local /path/to/mailcow-mcp
-   ```
+1. Get this repository's files at the [release](https://github.com/brian-maloney/mailcow-mcp/releases)
+   you want to run, for example with
+   `git clone --branch v0.1.0 https://github.com/brian-maloney/mailcow-mcp`.
 
 2. In your mailcow directory:
 
@@ -84,11 +75,16 @@ This works with an unmodified mailcow-dockerized, through its supported extensio
    If you already have a `docker-compose.override.yml`, merge the `mcp-mailcow` service into it.
 
 3. Append the settings from [deploy/mailcow.conf.example](deploy/mailcow.conf.example) to
-   `mailcow.conf` and set `MCP_SECRET`:
+   `mailcow.conf`, then set `MCP_SECRET`:
 
    ```bash
+   cat /path/to/mailcow-mcp/deploy/mailcow.conf.example >> mailcow.conf
    echo "MCP_SECRET=$(LC_ALL=C </dev/urandom tr -dc A-Za-z0-9 | head -c 48)" >> mailcow.conf
    ```
+
+   `MCP_IMAGE` selects the published image to run (see [Container images](#container-images)). To run
+   your own build instead, set it to `mailcow-mcp:local` and build that with
+   `docker build -t mailcow-mcp:local /path/to/mailcow-mcp`.
 
 4. Optional but recommended: append [deploy/dovecot-extra.conf](deploy/dovecot-extra.conf) to
    `data/conf/dovecot/extra.conf`, so failed MCP logins are logged and banned under the client's
@@ -105,6 +101,20 @@ This works with an unmodified mailcow-dockerized, through its supported extensio
 
 The container uses the fixed address `IPV4_NETWORK.247` (`172.22.1.247` by default), so it can be
 named in `API_ALLOW_FROM` and Dovecot's `login_trusted_networks`.
+
+### Upgrading
+
+1. Read the [changelog](CHANGELOG.md) for the versions in between. It says when settings or the files
+   in `deploy/` changed; copy those again if so.
+2. If `MCP_IMAGE` names a full version, change it in `mailcow.conf`.
+3. Fetch the image and restart the container:
+
+   ```bash
+   docker compose pull mcp-mailcow && docker compose up -d mcp-mailcow
+   ```
+
+Connected apps stay signed in as long as `MCP_SECRET` is unchanged. To go back, set `MCP_IMAGE` to
+the earlier version and repeat step 3.
 
 ### Optional: mailcow API features
 
@@ -215,7 +225,8 @@ stdio mode uses IMAPS (993) and SMTPS (465) with certificate verification by def
 ## Configuration
 
 All settings are environment variables. In the add-on and upstream setups they come from
-`mailcow.conf` through the compose file.
+`mailcow.conf` through the compose file, which sets `MCP_STORE` and the IMAP and SMTP servers itself.
+`MCP_STATE_DIR` and the `_FILE` variants need a volume, so they are for other setups.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -304,14 +315,23 @@ MAILCOW_MCP_STACK=http://localhost:18080 .venv/bin/pytest tests/integration/test
 
 The version lives only in `src/mailcow_mcp/__init__.py`. To release:
 
-1. Set `__version__` (e.g. `"0.2.0"`, or `"0.2.0-rc.1"` for a pre-release), commit, and push.
+1. Set `__version__` (e.g. `"0.2.0"`, or `"0.2.0-rc.1"` for a pre-release) and describe the release in
+   [CHANGELOG.md](CHANGELOG.md) under `## 0.2.0`. For a new minor version, also update `MCP_IMAGE` in
+   `deploy/mailcow.conf.example`. Commit and push.
 2. Tag that commit `v` + the version, and push the tag:
 
    ```bash
    git tag -a v0.2.0 -m "mailcow-mcp 0.2.0" && git push origin v0.2.0
    ```
 
-CI refuses to publish a tag that does not match `__version__`.
+CI then runs the tests, publishes the images, and creates the GitHub release with the changelog entry
+as its notes. Release candidates are marked as pre-releases and use the entry of the version they lead
+to, unless they have their own. CI refuses to publish a tag that does not match `__version__` or has no
+changelog entry.
+
+## Security
+
+Please report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 ## Known limitations
 

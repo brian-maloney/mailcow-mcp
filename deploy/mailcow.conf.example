@@ -4,9 +4,9 @@
 # Set SKIP_MCP=y to keep the container idle.
 SKIP_MCP=n
 
-# Image to run: a release from ghcr.io/brian-maloney/mailcow-mcp (e.g. :0.2.0),
-# or leave empty to use a local build tagged mailcow-mcp:local.
-MCP_IMAGE=
+# Image to run. :0.1 follows the fixes to 0.1; name a full version such as :0.1.0 to stay on it.
+# For a local build use mailcow-mcp:local.
+MCP_IMAGE=ghcr.io/brian-maloney/mailcow-mcp:0.1
 
 # Key for token storage: 32+ random characters. Generate with:
 #   LC_ALL=C </dev/urandom tr -dc A-Za-z0-9 | head -c 48
@@ -43,3 +43,12 @@ MCP_API_KEY_READ_ONLY=
 # Comma-separated mailboxes that may use the read-only admin tools (needs an API key).
 # They must also tick the admin permission when they connect an app.
 MCP_ADMIN_USERS=
+
+# Optional, with their defaults. The README explains each one.
+#MCP_LOG_LEVEL=INFO
+#MCP_LOGIN_RATE_LIMIT=10
+#MCP_REGISTRATION_RATE_LIMIT=20
+#MCP_ACCESS_TOKEN_TTL=3600
+#MCP_REFRESH_TOKEN_TTL=2592000
+#MCP_MAX_MESSAGE_BYTES=52428800
+#MCP_MAX_ATTACHMENT_BYTES=10485760

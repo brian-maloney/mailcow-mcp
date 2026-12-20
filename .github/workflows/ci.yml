@@ -5,6 +5,7 @@ name: CI
 #   - tags vX.Y.Z publish :X.Y.Z, :X.Y, :X (from 1.0 on) and :latest;
 #     pre-release tags (vX.Y.Z-rc.1) publish only :X.Y.Z-rc.1
 #   - pull requests build the image without publishing it
+# Tags also get a GitHub release, with their entry in CHANGELOG.md as the notes.
 on:
   push:
     branches: ["**"]
@@ -61,6 +62,8 @@ jobs:
       packages: write
     env:
       PUBLISH: ${{ github.event_name != 'pull_request' }}
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@v7
 
@@ -81,6 +84,8 @@ jobs:
             echo "::error::tag ${GITHUB_REF_NAME} does not match __version__ ${version} in src/mailcow_mcp/__init__.py"
             exit 1
           fi
+          # needed by the release job; better to fail before anything is published
+          .github/release-notes.sh "${version}" > /dev/null
 
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
@@ -120,6 +125,7 @@ jobs:
             org.opencontainers.image.licenses=GPL-3.0-only
 
       - name: Build and publish
+        id: build
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -138,3 +144,34 @@ jobs:
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
         run: printf '### Published\n~~~\n%s\n~~~\n' "$TAGS" >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    needs: image
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/${{ github.repository }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          {
+            .github/release-notes.sh "${version}"
+            printf '\n### Image\n\n`%s:%s` (amd64, arm64)\n\n`%s@%s`\n' "${IMAGE}" "${version}" "${IMAGE}" "${DIGEST}"
+          } > "${RUNNER_TEMP}/notes.md"
+          case "${version}" in
+            *-*) set -- --prerelease ;;
+            *) set -- ;;
+          esac
+          # on a re-run the release may exist already
+          if gh release view "${GITHUB_REF_NAME}" > /dev/null 2>&1; then
+            gh release edit "${GITHUB_REF_NAME}" --notes-file "${RUNNER_TEMP}/notes.md"
+          else
+            gh release create "${GITHUB_REF_NAME}" --verify-tag --title "mailcow-mcp ${version}" \
+              --notes-file "${RUNNER_TEMP}/notes.md" "$@"
+          fi
