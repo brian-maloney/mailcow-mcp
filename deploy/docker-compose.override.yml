@@ -6,7 +6,7 @@
 #   docker compose up -d mcp-mailcow && docker compose restart nginx-mailcow
 services:
   mcp-mailcow:
-    # Build from a checkout of mailcow-mcp, or use a published image.
+    # A published image (set in mailcow.conf), or a local build tagged mailcow-mcp:local.
     image: ${MCP_IMAGE:-mailcow-mcp:local}
     restart: always
     # it needs no privileges and writes nothing to disk
@@ -38,6 +38,17 @@ services:
       - MCP_PERMISSIONS=${MCP_PERMISSIONS:-read,modify,send}
       - MCP_REDIRECT_URI_ALLOWLIST=${MCP_REDIRECT_URI_ALLOWLIST:-}
       - MCP_ADMIN_USERS=${MCP_ADMIN_USERS:-}
+      # optional; when empty, the server's defaults apply (see the README)
+      - MCP_PUBLIC_URL=${MCP_PUBLIC_URL:-}
+      - MCP_LOG_LEVEL=${MCP_LOG_LEVEL:-INFO}
+      - MCP_LOGIN_RATE_LIMIT=${MCP_LOGIN_RATE_LIMIT:-}
+      - MCP_REGISTRATION_RATE_LIMIT=${MCP_REGISTRATION_RATE_LIMIT:-}
+      - MCP_ACCESS_TOKEN_TTL=${MCP_ACCESS_TOKEN_TTL:-}
+      - MCP_REFRESH_TOKEN_TTL=${MCP_REFRESH_TOKEN_TTL:-}
+      - MCP_MAX_MESSAGE_BYTES=${MCP_MAX_MESSAGE_BYTES:-}
+      - MCP_MAX_ATTACHMENT_BYTES=${MCP_MAX_ATTACHMENT_BYTES:-}
+      - MCP_TLS_VERIFY=${MCP_TLS_VERIFY:-}
+      - MCP_TLS_SERVER_NAME=${MCP_TLS_SERVER_NAME:-}
       # optional: mailcow API for quarantine, temporary aliases and admin tools
       - MAILCOW_API_URL=${MCP_API_URL:-}
       - MAILCOW_API_KEY=${MCP_API_KEY:-}

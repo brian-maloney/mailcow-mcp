@@ -28,6 +28,9 @@ class ConfigError(ValueError):
     """Raised when the configuration is incomplete or inconsistent."""
 
 
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+
+
 def _env(name: str, default: str = "") -> str:
     return os.environ.get(name, default).strip()
 
@@ -213,6 +216,10 @@ def load_settings(transport: str | None = None) -> Settings:
         except ValueError as exc:
             raise ConfigError(f"MCP_TRUSTED_PROXIES: {exc}") from exc
 
+    log_level = _env("MCP_LOG_LEVEL").upper() or "INFO"
+    if log_level not in LOG_LEVELS:
+        raise ConfigError(f"MCP_LOG_LEVEL must be one of {', '.join(LOG_LEVELS)}, got {log_level!r}")
+
     api_url = _env("MAILCOW_API_URL").rstrip("/")
     settings = Settings(
         transport=transport,
@@ -220,7 +227,7 @@ def load_settings(transport: str | None = None) -> Settings:
         listen_host=_env("MCP_LISTEN_HOST", "0.0.0.0"),  # noqa: S104
         listen_port=_int("MCP_LISTEN_PORT", 8000, 1),
         secret=b"" if stdio else _load_secret(_env("MCP_STATE_DIR")),
-        log_level=_env("MCP_LOG_LEVEL", "INFO").upper(),
+        log_level=log_level,
         imap=imap,
         smtp=smtp,
         tls_verify=_bool("MCP_TLS_VERIFY", stdio),

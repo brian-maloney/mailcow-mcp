@@ -1,3 +1,5 @@
+import base64
+
 import pytest
 
 from mailcow_mcp import message as m
@@ -191,9 +193,11 @@ def test_compose_reply_and_header_injection():
 
 def test_seal_roundtrip_and_isolation():
     token = new_token("mca")
-    sealed = seal(SECRET, token, Credentials("a@example.com", "pw"))
-    assert "pw" not in sealed
-    assert unseal(SECRET, token, sealed) == Credentials("a@example.com", "pw")
+    creds = Credentials("a@example.com", "a-long-app-password")  # too long to turn up by chance
+    sealed = seal(SECRET, token, creds)
+    blob = base64.urlsafe_b64decode(sealed)
+    assert creds.password.encode() not in blob and creds.username.encode() not in blob
+    assert unseal(SECRET, token, sealed) == creds
     with pytest.raises(SealError):
         unseal(SECRET, new_token("mca"), sealed)
     with pytest.raises(SealError):

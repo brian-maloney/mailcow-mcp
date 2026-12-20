@@ -1,0 +1,27 @@
+# Weekly update pull requests. CI tests them but publishes no image for their branches (see ci.yml).
+#
+# The images in tests/integration are left out on purpose: they follow the versions mailcow ships,
+# not the newest ones.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  # pyproject.toml gives ranges, and each image build installs the newest versions within them. So this
+  # only opens a pull request when a range excludes a new release, such as the next major version of mcp.
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    versioning-strategy: increase-if-necessary
+
+  # The Alpine base image. A new one can bring a new Python: then update the matrix in ci.yml too.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
