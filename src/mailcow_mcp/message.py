@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import html as htmllib
+import mimetypes
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -41,6 +43,8 @@ def addresses(msg: Message, name: str) -> list[str]:
 
 
 def _fmt(name: str, addr: str) -> str:
+    if re.search(r'[()<>@,:;.\\"\[\]]', name):  # "Doe, Jane" needs its quotes to be read back as one address
+        name = '"' + re.sub(r'(["\\])', r"\\\1", name) + '"'
     return f"{name} <{addr}>" if name else addr
 
 
@@ -154,6 +158,11 @@ class AttachmentPart:
         data = self.part.get_payload(decode=True)
         return data if isinstance(data, bytes) else b""
 
+    def copy(self) -> Attachment:
+        """For attaching to another message."""
+        charset = self.part.get_content_charset() if self.part.get_content_maintype() == "text" else None
+        return Attachment(_CONTROL.sub("_", self.filename), self.content_type, self.payload(), charset)
+
     def describe(self) -> dict[str, object]:
         return {
             "index": self.index,
@@ -256,6 +265,7 @@ def has_attachments(content_type: str) -> bool:
 # --- composing ----------------------------------------------------------------
 
 _HEADER_UNSAFE = re.compile(r"[\r\n\0]")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def clean_header(value: str, what: str) -> str:
@@ -284,6 +294,7 @@ class Attachment:
     filename: str
     content_type: str
     data: bytes
+    charset: str | None = None  # of text attachments
 
 
 def compose(
@@ -325,8 +336,57 @@ def compose(
             msg.add_attachment(parse(att.data), filename=att.filename)
             continue
         msg.add_attachment(
-            att.data, maintype=maintype or "application", subtype=subtype or "octet-stream", filename=att.filename
+            att.data,
+            maintype=maintype or "application",
+            subtype=subtype or "octet-stream",
+            filename=att.filename,
+            params={"charset": att.charset} if att.charset else None,
         )
+    return msg
+
+
+def text_attachment(filename: str, content: str) -> Attachment:
+    name = clean_header(filename, "filename")
+    if not name or _CONTROL.search(name) or "/" in name or "\\" in name:
+        raise MailError(f"invalid filename {filename!r}")
+    guessed, _ = mimetypes.guess_type(name)
+    if not guessed or not (guessed.startswith("text/") or guessed in ("application/json", "application/xml")):
+        guessed = "text/plain"
+    return Attachment(name, guessed, content.encode(), "utf-8")
+
+
+def recipients(msg: EmailMessage) -> list[str]:
+    """Everyone in To, Cc and Bcc, without duplicates. Refuses addresses mail cannot be sent to."""
+    found: list[str] = []
+    for name in ("To", "Cc", "Bcc"):
+        try:
+            parsed = [a for value in msg.get_all(name, []) for a in value.addresses]
+        except (AttributeError, ValueError, IndexError, TypeError) as exc:
+            raise MailError(f"cannot read the addresses in {name}") from exc
+        for address in parsed:
+            if not address.username or not address.domain:
+                raise MailError(f"invalid address in {name}: {str(address)!r}")
+            found.append(address.addr_spec)
+    return list(dict.fromkeys(found))
+
+
+# Bookkeeping of mail clients. Sender and Resent-* would override the From address that Postfix checks.
+_DRAFT_ONLY = re.compile(r"(x-mozilla-.*|x-identity-key|x-account-key|fcc|bcc-self|sender|resent-.*)", re.I)
+
+
+def finish_draft(raw: bytes) -> EmailMessage:
+    """A saved draft as it goes out: unchanged except for the date and the headers only drafts have."""
+    msg = parse(raw)
+    if msg["Received"] is not None:
+        raise MailError("this is a message someone sent, not a draft; use forward_message")
+    for name in {k for k in msg.keys() if _DRAFT_ONLY.fullmatch(k)}:
+        del msg[name]
+    del msg["Date"]
+    msg["Date"] = formatdate(localtime=True)
+    if not header(msg, "Message-ID"):
+        del msg["Message-ID"]
+        senders = getaddresses([header(msg, "From")])
+        msg["Message-ID"] = make_msgid(domain=senders[0][1].rpartition("@")[2] or None if senders else None)
     return msg
 
 
@@ -338,15 +398,32 @@ def forward_subject(subject: str) -> str:
     return subject if re.match(r"^\s*(fwd?|wg)\s*:", subject, re.I) else f"Fwd: {subject}".strip()
 
 
-def quote_text(original: EmailMessage, text: str) -> str:
+def _attribution(original: EmailMessage) -> str:
     sender = ", ".join(addresses(original, "From")) or "unknown sender"
     when = header(original, "Date")
     try:
         when = format_datetime(parsedate_to_datetime(when))
     except (TypeError, ValueError, IndexError):
         pass
+    return f"On {when}, {sender} wrote:"
+
+
+def quote_text(original: EmailMessage, text: str) -> str:
     quoted = "\n".join("> " + line if line else ">" for line in text.splitlines())
-    return f"On {when}, {sender} wrote:\n{quoted}"
+    return f"{_attribution(original)}\n{quoted}"
+
+
+def quote_html(original: EmailMessage, text: str, reply: str) -> str:
+    """``reply`` (HTML) with the original quoted below it. The quote is the original's text, not its
+    HTML: markup written by a third party could break or disguise the reply."""
+    quoted = "<br>\n".join(htmllib.escape(line) for line in text.splitlines())
+    block = (
+        f"<p>{htmllib.escape(_attribution(original))}</p>\n"
+        f'<blockquote type="cite" style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex">'
+        f"{quoted}</blockquote>\n"
+    )
+    ends = [match.start() for match in re.finditer(r"</body\s*>", reply, re.I)]
+    return f"{reply[: ends[-1]]}{block}{reply[ends[-1] :]}" if ends else f"{reply}\n{block}"
 
 
 def forward_block(original: EmailMessage, text: str) -> str:

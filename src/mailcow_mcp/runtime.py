@@ -27,10 +27,25 @@ class User:
     creds: Credentials
     scopes: frozenset[str]
     grant: str | None = None
+    client: str | None = None
 
     @property
     def username(self) -> str:
         return self.creds.username.lower()
+
+
+@dataclass(frozen=True)
+class Identities:
+    """The mailbox's own addresses, in lower case."""
+
+    main: str
+    sendable: frozenset[str]  # the main address and the aliases it may send as
+    receive_only: frozenset[str] = frozenset()  # deliver here, but Postfix refuses them as sender
+    complete: bool = False  # False without the mailcow API: there may be aliases we do not know
+
+    @property
+    def all(self) -> frozenset[str]:
+        return self.sendable | self.receive_only
 
 
 @dataclass(frozen=True)
@@ -41,6 +56,11 @@ class Requirement:
     api: bool = False
     api_write: bool = False
     admin: bool = False
+
+
+def alias_targets(alias: dict[str, Any]) -> list[str]:
+    """The mailboxes a mailcow alias delivers to, in lower case."""
+    return [g.strip().lower() for g in str(alias.get("goto") or "").split(",") if g.strip()]
 
 
 @dataclass
@@ -61,9 +81,11 @@ class Runtime:
                 creds = token.credentials
             except AuthenticationFailed:
                 return None
-            return User(creds, frozenset(token.scopes), token.grant)
+            return User(creds, frozenset(token.scopes), token.grant, token.client_id)
         if self.settings.transport == "stdio":
-            return User(Credentials(self.settings.username, self.settings.password), self.settings.scopes)
+            return User(
+                Credentials(self.settings.username, self.settings.password), self.settings.scopes, client="stdio"
+            )
         return None
 
     def user(self) -> User:
@@ -143,6 +165,29 @@ class Runtime:
         if self.api is None:
             raise ToolError("the mailcow API is not configured on this server")
         return self.api
+
+    async def identities(self, user: User) -> Identities:
+        """Which addresses are this mailbox's. Aliases are only known through the mailcow API."""
+        main = user.username
+        only_main = Identities(main, frozenset({main}))
+        if self.api is None:
+            return only_main
+        try:
+            aliases = await self.api.list_all("get", "alias", "all")
+            temporary = await self.api.list_all("get", "time_limited_aliases", main)
+        except MailError as exc:
+            log.warning("could not read the aliases of %s: %s", main, exc)
+            return only_main
+        sendable = {main}
+        receive_only = {str(t.get("address", "")).lower() for t in temporary}
+        for alias in aliases:
+            address = str(alias.get("address") or "").strip().lower()
+            if main not in alias_targets(alias) or address.startswith("@"):
+                continue
+            # older mailcow versions have no sender_allowed and let every alias send
+            can_send = str(alias.get("active")) == "1" and str(alias.get("sender_allowed", "1")) == "1"
+            (sendable if can_send else receive_only).add(address)
+        return Identities(main, frozenset(sendable), frozenset(receive_only - sendable - {""}), complete=True)
 
     async def display_name(self, user: User) -> str:
         if self.api is None:

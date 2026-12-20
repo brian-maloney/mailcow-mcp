@@ -15,7 +15,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from ..oauth import SCOPE_MODIFY, SCOPE_READ
-from ..runtime import Requirement, Runtime, User
+from ..runtime import Requirement, Runtime, User, alias_targets
 from . import add
 
 
@@ -31,10 +31,6 @@ def iso(ts: Any) -> str | None:
     if value <= 0:
         return None
     return datetime.fromtimestamp(value, tz=UTC).isoformat()
-
-
-def _goto(row: dict[str, Any]) -> list[str]:
-    return [g.strip().lower() for g in str(row.get("goto") or "").split(",") if g.strip()]
 
 
 def register(server: MCPServer, rt: Runtime) -> None:
@@ -60,7 +56,7 @@ def register(server: MCPServer, rt: Runtime) -> None:
         mine = [
             pick(a, "address", "active", "sogo_visible")
             for a in aliases
-            if user.username in _goto(a) and str(a.get("address", "")).lower() != user.username
+            if user.username in alias_targets(a) and str(a.get("address", "")).lower() != user.username
         ]
         attributes = box.get("attributes") or {}
         return {

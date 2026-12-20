@@ -36,8 +36,9 @@ See [DESIGN.md](DESIGN.md) for the architecture and security model.
 | `delete_messages` | modify | Move to Trash |
 | `delete_messages_permanently` | delete | Delete for good, including from Trash |
 | `create_folder` | modify | Create (and subscribe to) a folder |
-| `save_draft` | modify | Save a draft, optionally as a reply, optionally replacing an older draft (moved to Trash) |
-| `send_message` | send | Send, reply or reply-all; copy saved to Sent, original marked answered |
+| `save_draft` | modify | Save a draft, optionally as a reply or reply-all, with attachments, optionally replacing an older draft (moved to Trash) |
+| `send_message` | send | Send, reply or reply-all, with attachments; copy saved to Sent, original marked answered |
+| `send_draft` | send | Send a saved draft exactly as it is; copy saved to Sent, draft moved to Trash |
 | `forward_message` | send | Forward inline with attachments |
 | `get_account` | read + API | Quota, protocol access, last logins, aliases |
 | `list_quarantine` / `release_quarantine` | read / modify + API | Your quarantined mail |
@@ -46,6 +47,15 @@ See [DESIGN.md](DESIGN.md) for the architecture and security model.
 
 Tools a user cannot use are not listed for them. Tools carry MCP annotations (read-only,
 destructive, open-world), so clients can ask before deleting or sending.
+
+**Replies** come from the address the original was sent to and leave out your own addresses. The
+server learns your aliases through the mailcow API (the read-only key is enough). Without it, or if
+mailcow does not let you send from that alias, a reply that could reveal your main address is not
+sent until the assistant names the sender explicitly.
+
+**Attachments** can be taken from messages in the mailbox (`attach_from_messages`) or written as text
+files (`attach_text_files`). `MCP_MAX_ATTACHMENT_BYTES` limits each file taken from a message, and
+`MCP_MAX_MESSAGE_BYTES` limits them together.
 
 ## Install as an add-on to mailcow
 
@@ -228,6 +238,7 @@ All settings are environment variables. In the add-on and upstream setups they c
 | `MCP_REGISTRATION_RATE_LIMIT` | `20` | Client registrations per address per hour; the server accepts ten times as many in total |
 | `MCP_MAX_MESSAGE_BYTES` / `MCP_MAX_ATTACHMENT_BYTES` | 50 MiB / 10 MiB | Size limits for reading |
 | `MAILCOW_USERNAME` / `MAILCOW_PASSWORD` (`_FILE`) | | stdio mode credentials |
+| `MCP_LOG_LEVEL` | `INFO` | Log level; the audit log needs `INFO` or `DEBUG` |
 | `SKIP_MCP` | `n` | `y` keeps the container idle |
 
 ### Permissions
@@ -240,7 +251,7 @@ server offers; each user then chooses on the sign-in page.
 | `read` | Search and read mail, account details | always granted |
 | `modify` | Move, flag, move to Trash, create folders, save drafts, release quarantine, temporary aliases | ticked |
 | `delete` | Delete mail for good, including emptying it from Trash | unticked |
-| `send` | Send, reply and forward | ticked |
+| `send` | Send, reply and forward, send drafts | ticked |
 | `mailcow.admin` | The read-only `admin_*` tools | unticked; offered when `MCP_ADMIN_USERS` is set, granted only to those mailboxes |
 
 IMAP deletion cannot be undone, so it is a permission of its own and is not offered by default.
@@ -249,6 +260,23 @@ for apps that were already connected.
 
 The sign-in page describes what each permission covers on your server, including the mailcow API
 tools it unlocks (with the read-write key, `modify` includes releasing quarantined mail).
+
+### Audit log
+
+Every tool call is logged as one JSON line by the `mailcow_mcp.audit` logger, so
+`docker compose logs mcp-mailcow | grep mailcow_mcp.audit` shows what assistants did:
+
+```
+2026-12-20 10:21:31,259 INFO mailcow_mcp.audit: {"user": "you@example.com", "client": "3f1c...", "grant": "kX82hPqa", "tool": "delete_messages", "result": "ok", "ms": 41, "target": {"folder": "INBOX", "uids": [812, 813]}, "done": {"moved_to_trash": 2, "not_found": 0}}
+```
+
+* `client` is the OAuth client ID. The `authorized client` line logged at sign-in shows the name that
+  goes with it (as the client gave it, unverified). In stdio mode it is `stdio`.
+* `result` is `ok`, `error`, `denied` (missing permission) or `cancelled`.
+* `target` and `done` hold folder names, UIDs, quarantine IDs, the Message-ID of sent mail and counts.
+  Subjects, bodies, search terms, filenames, recipients and error texts are left out; find recipients
+  in Postfix's log by the Message-ID. (Lines from other loggers can quote error messages.)
+* Entries have level INFO: setting `MCP_LOG_LEVEL` to `WARNING` or higher turns the audit log off.
 
 ## Development
 
